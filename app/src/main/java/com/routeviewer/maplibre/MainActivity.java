@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
     private final android.os.Handler gpsHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable gpsExpiry=new Runnable(){public void run(){renderTruck();if(gpsForeground)gpsHandler.postDelayed(this,5000);}};
     private final android.location.LocationListener gpsListener=new android.location.LocationListener(){
-        public void onLocationChanged(android.location.Location fix){if(!gpsForeground)return;truckFix=new android.location.Location(fix);renderTruck();if(followTruck&&freshTruckFix())centerTruck();}
+        public void onLocationChanged(android.location.Location fix){if(!gpsForeground||!truckGpsEnabled())return;truckFix=new android.location.Location(fix);renderTruck();if(followTruck&&freshTruckFix())centerTruck();}
         public void onProviderEnabled(String provider){renderTruck();}
         public void onProviderDisabled(String provider){truckFix=null;renderTruck();}
         public void onStatusChanged(String provider,int status,Bundle extras){}
@@ -77,8 +77,24 @@ public class MainActivity extends Activity {
     private boolean freshTruckFix(){
         return truckFix!=null&&android.os.SystemClock.elapsedRealtimeNanos()-truckFix.getElapsedRealtimeNanos()<15000000000L;
     }
+    private boolean truckGpsEnabled(){return prefs().getBoolean("truck_gps_enabled",true);}
+    private void applyTruckGpsSetting(boolean enabled){
+        prefs().edit().putBoolean("truck_gps_enabled",enabled).apply();
+        if(!enabled){
+            followTruck=false;
+            boolean foreground=gpsForeground;
+            stopTruckGps();
+            gpsForeground=foreground;
+        }else if(gpsForeground){
+            startTruckGps(true);
+            prefs().edit().putBoolean("gps_asked",true).apply();
+            gpsHandler.removeCallbacks(gpsExpiry);
+            gpsHandler.post(gpsExpiry);
+        }
+        renderTruck();
+    }
     private void startTruckGps(boolean ask){
-        if(!gpsForeground)return;
+        if(!gpsForeground||!truckGpsEnabled())return;
         if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
             if(ask)requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},GPS_PERMISSION);
             renderTruck();return;
@@ -103,8 +119,8 @@ public class MainActivity extends Activity {
         if(request==GPS_PERMISSION)startTruckGps(false);
     }
     private void setFollowTruck(boolean follow){
-        followTruck=follow;
-        if(follow){lockNorth();startTruckGps(true);if(freshTruckFix())centerTruck();}
+        followTruck=follow&&truckGpsEnabled();
+        if(followTruck){lockNorth();startTruckGps(true);if(freshTruckFix())centerTruck();}
         renderTruck();
     }
     private void centerTruck(){
@@ -122,8 +138,10 @@ public class MainActivity extends Activity {
         return b;
     }
     private void renderTruck(){
-        boolean fresh=freshTruckFix();
+        boolean enabled=truckGpsEnabled();
+        boolean fresh=enabled&&freshTruckFix();
         if(truckButton!=null){
+            truckButton.setVisibility(enabled?android.view.View.VISIBLE:android.view.View.GONE);
             truckButton.setText(followTruck?(fresh?"Following":"GPS waiting"):(fresh?"Truck":"GPS / Truck"));
             truckButton.setContentDescription(followTruck?"Stop following truck":"Follow truck location");
         }
@@ -131,6 +149,7 @@ public class MainActivity extends Activity {
         try{
             GeoJsonSource source=(GeoJsonSource)readyStyle.getSource("truck-location-source");
             if(source==null){
+                if(!enabled)return;
                 readyStyle.addImage("truck-arrow",truckIcon(true));readyStyle.addImage("truck-dot",truckIcon(false));
                 source=new GeoJsonSource("truck-location-source",FeatureCollection.fromFeatures(new Feature[0]));readyStyle.addSource(source);
                 SymbolLayer layer=new SymbolLayer("truck-location-layer","truck-location-source");
@@ -292,7 +311,7 @@ public class MainActivity extends Activity {
         else Toast.makeText(this,"Enable floating controls in Navigation settings",Toast.LENGTH_LONG).show();
         if(prefs().getBoolean("prepare_google",true)){
             try{
-                android.content.Intent g=new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("geo:0,0?q="+lat+","+lon));
+                android.content.Intent g=new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://maps.google.com/maps?daddr="+lat+","+lon+"&dirflg=d"));
                 g.setPackage("com.google.android.apps.maps");startActivity(g);mapsPrepared=true;showingGoogle=true;
             }catch(Exception e){logDebug("Google launch "+e);}
         }
@@ -839,6 +858,10 @@ public class MainActivity extends Activity {
             startOfflineDownload();
         });
         Button reload=new Button(this);reload.setText("Reload Map");maintenance.addView(reload);reload.setOnClickListener(v->reloadMap());
+        android.widget.Switch gpsSwitch=new android.widget.Switch(this);
+        gpsSwitch.setText("Live truck location");gpsSwitch.setTextColor(Color.WHITE);gpsSwitch.setPadding(dp(12),dp(8),dp(12),dp(8));gpsSwitch.setMinHeight(dp(48));gpsSwitch.setChecked(truckGpsEnabled());
+        maintenance.addView(gpsSwitch,0);
+        gpsSwitch.setOnCheckedChangeListener((button,checked)->applyTruckGpsSetting(checked));
         Button display=new Button(this);display.setText("Display settings");maintenance.addView(display);display.setOnClickListener(v->showMarkerSettings());
         Button settings=new Button(this); settings.setText("Settings");styleMenuButton(settings);
         settings.setOnClickListener(v -> {slots.setVisibility(android.view.View.GONE);settings.setVisibility(android.view.View.GONE);maintenance.setVisibility(android.view.View.VISIBLE);}); controls.addView(settings);
@@ -2155,7 +2178,7 @@ public class MainActivity extends Activity {
      for(String s:routeSlots){Button b=slotButtons.get(s);if(b!=null){b.setText(RouteInstaller.label(this,s));if("EX".equals(s))b.setVisibility(hasRoute(s)?android.view.View.VISIBLE:android.view.View.GONE);}}
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
-    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry); }
+    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
     @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }

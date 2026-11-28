@@ -61,6 +61,96 @@ import org.maplibre.geojson.Point;
 /** v0.9: adds optional house-number labels to existing offline vector tiles. */
 public class MainActivity extends Activity {
     private MapView mapView;
+    private static final int GPS_PERMISSION=712;
+    private android.location.LocationManager gpsManager;
+    private android.location.Location truckFix;
+    private boolean gpsListening, gpsForeground, followTruck;
+    private Button truckButton;
+    private final android.os.Handler gpsHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable gpsExpiry=new Runnable(){public void run(){renderTruck();if(gpsForeground)gpsHandler.postDelayed(this,5000);}};
+    private final android.location.LocationListener gpsListener=new android.location.LocationListener(){
+        public void onLocationChanged(android.location.Location fix){if(!gpsForeground)return;truckFix=new android.location.Location(fix);renderTruck();if(followTruck&&freshTruckFix())centerTruck();}
+        public void onProviderEnabled(String provider){renderTruck();}
+        public void onProviderDisabled(String provider){truckFix=null;renderTruck();}
+        public void onStatusChanged(String provider,int status,Bundle extras){}
+    };
+    private boolean freshTruckFix(){
+        return truckFix!=null&&android.os.SystemClock.elapsedRealtimeNanos()-truckFix.getElapsedRealtimeNanos()<15000000000L;
+    }
+    private void startTruckGps(boolean ask){
+        if(!gpsForeground)return;
+        if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            if(ask)requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},GPS_PERMISSION);
+            renderTruck();return;
+        }
+        if(gpsListening)return;
+        try{
+            gpsManager=(android.location.LocationManager)getSystemService(Context.LOCATION_SERVICE);
+            if(gpsManager==null)return;
+            gpsManager.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER,1000L,0f,gpsListener,android.os.Looper.getMainLooper());
+            gpsListening=true;
+            truckFix=gpsManager.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER);
+            renderTruck();if(followTruck&&freshTruckFix())centerTruck();
+        }catch(Exception e){logDebug("GPS start "+e);renderTruck();}
+    }
+    private void stopTruckGps(){
+        gpsForeground=false;gpsHandler.removeCallbacks(gpsExpiry);
+        if(gpsManager!=null)try{gpsManager.removeUpdates(gpsListener);}catch(Exception e){logDebug("GPS stop "+e);}
+        gpsListening=false;truckFix=null;
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==GPS_PERMISSION)startTruckGps(false);
+    }
+    private void setFollowTruck(boolean follow){
+        followTruck=follow;
+        if(follow){lockNorth();startTruckGps(true);if(freshTruckFix())centerTruck();}
+        renderTruck();
+    }
+    private void centerTruck(){
+        if(readyMap==null||!freshTruckFix())return;
+        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newCameraPosition(new org.maplibre.android.camera.CameraPosition.Builder(readyMap.getCameraPosition()).target(new LatLng(truckFix.getLatitude(),truckFix.getLongitude())).bearing(0).build()));
+    }
+    private Bitmap truckIcon(boolean arrow){
+        Bitmap b=Bitmap.createBitmap(dp(44),dp(44),Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(b);canvas.scale(b.getWidth()/44f,b.getHeight()/44f);
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setColor(Color.WHITE);
+        if(arrow){
+            android.graphics.Path path=new android.graphics.Path();path.moveTo(22,3);path.lineTo(39,39);path.lineTo(22,30);path.lineTo(5,39);path.close();
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(5);paint.setStrokeJoin(Paint.Join.ROUND);canvas.drawPath(path,paint);paint.setStyle(Paint.Style.FILL);paint.setColor(0xFF008B38);canvas.drawPath(path,paint);
+        }else{canvas.drawCircle(22,22,13,paint);paint.setColor(0xFF008B38);canvas.drawCircle(22,22,10,paint);}
+        return b;
+    }
+    private void renderTruck(){
+        boolean fresh=freshTruckFix();
+        if(truckButton!=null){
+            truckButton.setText(followTruck?(fresh?"Following":"GPS waiting"):(fresh?"Truck":"GPS / Truck"));
+            truckButton.setContentDescription(followTruck?"Stop following truck":"Follow truck location");
+        }
+        if(readyStyle==null)return;
+        try{
+            GeoJsonSource source=(GeoJsonSource)readyStyle.getSource("truck-location-source");
+            if(source==null){
+                readyStyle.addImage("truck-arrow",truckIcon(true));readyStyle.addImage("truck-dot",truckIcon(false));
+                source=new GeoJsonSource("truck-location-source",FeatureCollection.fromFeatures(new Feature[0]));readyStyle.addSource(source);
+                SymbolLayer layer=new SymbolLayer("truck-location-layer","truck-location-source");
+                layer.withProperties(PropertyFactory.iconImage(Expression.get("icon")),PropertyFactory.iconRotate(Expression.get("bearing")),PropertyFactory.iconRotationAlignment("map"),PropertyFactory.iconAllowOverlap(true),PropertyFactory.iconIgnorePlacement(true));
+                readyStyle.addLayer(layer);
+            }
+            if(!fresh){source.setGeoJson(FeatureCollection.fromFeatures(new Feature[0]));return;}
+            boolean moving=truckFix.hasBearing()&&truckFix.hasSpeed()&&truckFix.getSpeed()>=1.5f;
+            Feature f=Feature.fromGeometry(Point.fromLngLat(truckFix.getLongitude(),truckFix.getLatitude()));
+            f.addStringProperty("icon",moving?"truck-arrow":"truck-dot");f.addNumberProperty("bearing",moving?truckFix.getBearing():0);
+            source.setGeoJson(FeatureCollection.fromFeatures(new Feature[]{f}));
+        }catch(Exception e){logDebug("GPS render "+e);}
+    }
+    private void raiseTruckLayer(){
+        if(readyStyle==null)return;
+        Layer layer=readyStyle.getLayer("truck-location-layer");
+        if(layer!=null){readyStyle.removeLayer("truck-location-layer");}
+        if(layer!=null){SymbolLayer replacement=new SymbolLayer("truck-location-layer","truck-location-source");replacement.withProperties(PropertyFactory.iconImage(Expression.get("icon")),PropertyFactory.iconRotate(Expression.get("bearing")),PropertyFactory.iconRotationAlignment("map"),PropertyFactory.iconAllowOverlap(true),PropertyFactory.iconIgnorePlacement(true));readyStyle.addLayer(replacement);}
+        renderTruck();
+    }
     private FrameLayout rootFrame;
     private LinearLayout deliveryPanel, deliveryRows;
     private android.widget.ScrollView deliveryScroll;
@@ -773,8 +863,9 @@ public class MainActivity extends Activity {
         menuButton.setOnClickListener(v -> {if(moveOriginal!=null)return;refreshSlotLabels();if(menuButtonReset!=null)menuButtonReset.run();controls.setVisibility(android.view.View.VISIBLE); floating.setVisibility(android.view.View.GONE);});
         floating.addView(menuButton);
         Button fit=new Button(this); fit.setText("Fit Route");
-        fit.setOnClickListener(v -> {if(readyMap!=null && routeBounds!=null) try {lockNorth();readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,90));} catch(Exception e){logDebug("Fit error "+e);}});
+        fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,90));} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
+        truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
         frame.addView(floating,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT));
         floating.setVisibility(android.view.View.GONE);
         menuButton.setTag(floating);
@@ -798,6 +889,7 @@ public class MainActivity extends Activity {
             map.getUiSettings().setRotateGesturesEnabled(false);
             map.getUiSettings().setCompassEnabled(false);
             map.addOnCameraMoveListener(() -> updateCompass());
+            map.addOnCameraMoveStartedListener(reason->{if(reason==1&&followTruck)setFollowTruck(false);});
             map.addOnCameraIdleListener(() -> {updateHouseDensity();saveView();});
             map.setMaxPitchPreference(0.0);
             readyMap=map;
@@ -869,6 +961,7 @@ public class MainActivity extends Activity {
                 originalRoadFilters.clear();
                 originalStreetSizes.clear();
                 readyStyle = style;
+                renderTruck();
                 updateHouseDensity();
                 showRouteButton.setEnabled(true);
                 showRegionButton.setEnabled(true);
@@ -1690,6 +1783,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSavedRoute(String slot) {
+        setFollowTruck(false);
         if(moveOriginal!=null)clearMove();
         try {
             android.util.AtomicFile file=new android.util.AtomicFile(new java.io.File(getFilesDir(),"route_"+slot+".json"));
@@ -1757,6 +1851,7 @@ public class MainActivity extends Activity {
             SymbolLayer layer=new SymbolLayer("numbered-stops","stops-source");
             layer.withProperties(PropertyFactory.iconImage(Expression.get("icon")),PropertyFactory.iconAllowOverlap(true),PropertyFactory.iconIgnorePlacement(true),PropertyFactory.iconSize(markerPercent/100f));
             readyStyle.addLayer(layer);
+            raiseTruckLayer();
             try {
                 routeBounds=bounds.build();
                 lockNorth();
@@ -2060,10 +2155,10 @@ public class MainActivity extends Activity {
      for(String s:routeSlots){Button b=slotButtons.get(s);if(b!=null){b.setText(RouteInstaller.label(this,s));if("EX".equals(s))b.setVisibility(hasRoute(s)?android.view.View.VISIBLE:android.view.View.GONE);}}
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
-    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); }
-    @Override protected void onPause() { saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry); }
+    @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
-    @Override protected void onDestroy() { clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
     @Override public void onLowMemory() { super.onLowMemory(); mapView.onLowMemory(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state); mapView.onSaveInstanceState(state);

@@ -476,6 +476,30 @@ public class MainActivity extends Activity {
             }
         }catch(Exception e){editError(e);}
     }
+    private boolean handleMapTap(LatLng point){
+        if(moveOriginal!=null||relocatingRoute!=null||draftOriginal!=null||deliveryRoute==null||readyMap==null||readyStyle==null||readyStyle.getLayer("numbered-stops")==null)return false;
+        android.graphics.PointF p=readyMap.getProjection().toScreenLocation(point);
+        List<Feature> hits=readyMap.queryRenderedFeatures(p,"numbered-stops");
+        JSONObject expected=deliveryRoute;
+        JSONArray stops=expected.optJSONArray("stops");
+        if(stops==null)return false;
+        for(Feature f:hits)if(f.hasProperty("number")){
+            int index=f.getNumberProperty("number").intValue()-1;
+            JSONObject s=stops.optJSONObject(index);if(s==null)continue;
+            List<Integer> ids=new ArrayList<>();List<String> names=new ArrayList<>();
+            for(int i=0;i<stops.length();i++){
+                JSONObject other=stops.optJSONObject(i);
+                if(other!=null&&other.optDouble("lat")==s.optDouble("lat")&&other.optDouble("lon")==s.optDouble("lon")){
+                    ids.add(i);names.add((i+1)+" — "+other.optString("address"));
+                }
+            }
+            if(ids.size()==1)selectDelivery(index,false);
+            else if(ids.size()>1)new android.app.AlertDialog.Builder(this).setTitle("Select delivery").setItems(names.toArray(new String[0]),(d,w)->{if(expected==deliveryRoute&&moveOriginal==null&&relocatingRoute==null&&draftOriginal==null)selectDelivery(ids.get(w),false);}).setNegativeButton("Cancel",null).show();
+            return true;
+        }
+        return false;
+    }
+
     private boolean handleMapLongPress(LatLng point){
         if(moveOriginal!=null)return true;
         if(relocatingRoute!=null){
@@ -615,7 +639,7 @@ public class MainActivity extends Activity {
         frame.addView(mapView);
         status = new TextView(this);
         status.setText("MapLibre Route Viewer v1.4.18 • AM / PM / EX");
-        status.setTextColor(Color.WHITE);
+        status.setTextColor(Color.RED);
         status.setBackgroundColor(0xBB182A36);
         status.setPadding(18, 12, 18, 12);
         LinearLayout header=new LinearLayout(this);
@@ -777,6 +801,7 @@ public class MainActivity extends Activity {
             map.addOnCameraIdleListener(() -> {updateHouseDensity();saveView();});
             map.setMaxPitchPreference(0.0);
             readyMap=map;
+            map.addOnMapClickListener(point -> handleMapTap(point));
             map.addOnMapLongClickListener(point -> handleMapLongPress(point));
             mapView.addOnDidFailLoadingMapListener(error -> logDebug("MAP LOAD FAILURE "+error));
             mapView.addOnDidFinishLoadingMapListener(() -> logDebug("MAP LOAD FINISHED"));

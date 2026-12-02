@@ -118,14 +118,29 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(request,permissions,results);
         if(request==GPS_PERMISSION)startTruckGps(false);
     }
+    private boolean pendingTruckZoom=false;
+    private double presetTruckZoom(){return prefs().getInt("truck_zoom_tenths",170)/10.0;}
+    private int mapPanelInset(){if(rootFrame==null||deliveryRoute==null||panelCollapsed||deliveryPanel==null)return 0;return Math.max(0,deliveryPanel.getLayoutParams().width);}
+    private void fitVisibleRoute(){int right=mapPanelInset();int w=rootFrame==null?getResources().getDisplayMetrics().widthPixels:rootFrame.getWidth();int margin=Math.min(90,Math.max(8,(w-right)/4));readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,margin,margin,right+margin,margin));}
     private void setFollowTruck(boolean follow){
         followTruck=follow&&truckGpsEnabled();
+        pendingTruckZoom=followTruck&&prefs().getBoolean("truck_zoom_enabled",false);
         if(followTruck){lockNorth();startTruckGps(true);if(freshTruckFix())centerTruck();}
         renderTruck();
     }
+    private void showTruckZoomSettings(){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(12),dp(20),dp(12));
+        android.widget.Switch enabled=new android.widget.Switch(this);enabled.setText("Use preset zoom when following truck");enabled.setChecked(prefs().getBoolean("truck_zoom_enabled",false));panel.addView(enabled);
+        TextView label=new TextView(this);label.setText(String.format(java.util.Locale.US,"Zoom: %.1f",presetTruckZoom()));panel.addView(label);
+        android.widget.SeekBar bar=new android.widget.SeekBar(this);bar.setMax(100);bar.setProgress(prefs().getInt("truck_zoom_tenths",170)-100);panel.addView(bar);
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(android.widget.SeekBar b,int p,boolean user){label.setText(String.format(java.util.Locale.US,"Zoom: %.1f",(100+p)/10.0));}public void onStartTrackingTouch(android.widget.SeekBar b){}public void onStopTrackingTouch(android.widget.SeekBar b){}});
+        new android.app.AlertDialog.Builder(this).setTitle("Truck zoom").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->prefs().edit().putBoolean("truck_zoom_enabled",enabled.isChecked()).putInt("truck_zoom_tenths",100+bar.getProgress()).apply()).show();
+    }
     private void centerTruck(){
         if(readyMap==null||!freshTruckFix())return;
-        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newCameraPosition(new org.maplibre.android.camera.CameraPosition.Builder(readyMap.getCameraPosition()).target(new LatLng(truckFix.getLatitude(),truckFix.getLongitude())).bearing(0).build()));
+        org.maplibre.android.camera.CameraPosition.Builder camera=new org.maplibre.android.camera.CameraPosition.Builder(readyMap.getCameraPosition()).target(new LatLng(truckFix.getLatitude(),truckFix.getLongitude())).bearing(0).padding(new double[]{0,0,mapPanelInset(),0});
+        if(pendingTruckZoom){camera.zoom(presetTruckZoom());pendingTruckZoom=false;}
+        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newCameraPosition(camera.build()));
     }
     private Bitmap truckIcon(boolean arrow){
         Bitmap b=Bitmap.createBitmap(dp(44),dp(44),Bitmap.Config.ARGB_8888);
@@ -231,6 +246,7 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams gp=(FrameLayout.LayoutParams)deliveryGrab.getLayoutParams();gp.rightMargin=panelCollapsed?0:width;deliveryGrab.setLayoutParams(gp);
         deliveryPanel.setVisibility(deliveryRoute!=null&&!panelCollapsed?android.view.View.VISIBLE:android.view.View.GONE);
         deliveryGrab.setVisibility(deliveryRoute!=null?android.view.View.VISIBLE:android.view.View.GONE);
+        if(followTruck&&freshTruckFix())centerTruck();
     }
     private void wireGrab(android.view.View v){
         v.setOnTouchListener(new android.view.View.OnTouchListener(){
@@ -867,6 +883,7 @@ public class MainActivity extends Activity {
         gpsSwitch.setText("Live truck location");gpsSwitch.setTextColor(Color.WHITE);gpsSwitch.setPadding(dp(12),dp(8),dp(12),dp(8));gpsSwitch.setMinHeight(dp(48));gpsSwitch.setChecked(truckGpsEnabled());
         maintenance.addView(gpsSwitch,0);
         gpsSwitch.setOnCheckedChangeListener((button,checked)->applyTruckGpsSetting(checked));
+        Button zoomSettings=new Button(this);zoomSettings.setText("Truck zoom settings");maintenance.addView(zoomSettings,1);zoomSettings.setOnClickListener(v->showTruckZoomSettings());
         Button display=new Button(this);display.setText("Display settings");maintenance.addView(display);display.setOnClickListener(v->showMarkerSettings());
         Button settings=new Button(this); settings.setText("Settings");styleMenuButton(settings);
         settings.setOnClickListener(v -> {slots.setVisibility(android.view.View.GONE);settings.setVisibility(android.view.View.GONE);maintenance.setVisibility(android.view.View.VISIBLE);}); controls.addView(settings);
@@ -891,7 +908,7 @@ public class MainActivity extends Activity {
         menuButton.setOnClickListener(v -> {if(moveOriginal!=null)return;refreshSlotLabels();if(menuButtonReset!=null)menuButtonReset.run();controls.setVisibility(android.view.View.VISIBLE); floating.setVisibility(android.view.View.GONE);});
         floating.addView(menuButton);
         Button fit=new Button(this); fit.setText("Fit Route");
-        fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,90));} catch(Exception e){logDebug("Fit error "+e);}});
+        fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();fitVisibleRoute();} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
         truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
         Button osmButton=new Button(this);osmButton.setText("OsmAnd");osmButton.setTextColor(Color.WHITE);osmButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF245C91));osmButton.setTextSize(17);osmButton.setMinHeight(dp(56));osmButton.setMinWidth(dp(112));osmButton.setOnClickListener(v->launchOsmAnd());
@@ -1885,7 +1902,7 @@ public class MainActivity extends Activity {
             try {
                 routeBounds=bounds.build();
                 lockNorth();
-                readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,90));
+                fitVisibleRoute();
             } catch(Exception e) {
                 JSONObject s=stops.getJSONObject(0);
                 readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngZoom(new LatLng(s.getDouble("lat"),s.getDouble("lon")),16));

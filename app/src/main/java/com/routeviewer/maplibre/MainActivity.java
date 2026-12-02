@@ -315,6 +315,20 @@ public class MainActivity extends Activity {
     private final java.util.ArrayList<android.view.View> floatingViews=new java.util.ArrayList<>();
     private String navAddress="";
     private boolean navActive=false, mapsPrepared=false, showingGoogle=false;
+    private void handleExternalNavigation(){
+        android.content.Intent intent=getIntent();
+        if(intent==null||!"com.routeviewer.maplibre.NAVIGATE".equals(intent.getAction()))return;
+        String destination=intent.getStringExtra("destination");
+        intent.removeExtra("destination");intent.setAction(null);
+        try{
+            JSONObject stop=ExternalNavigationReceiver.parseDestination(destination);
+            launchDestination(stop);
+            logDebug("External navigation requested");
+        }catch(Exception e){logDebug("External navigation "+e);Toast.makeText(this,"Invalid external destination or navigation launch failed",Toast.LENGTH_LONG).show();}
+    }
+    @Override protected void onNewIntent(android.content.Intent intent){
+        super.onNewIntent(intent);setIntent(intent);
+    }
     private void launchDestination(JSONObject stop) throws Exception {
         navHandler.removeCallbacksAndMessages(null);
         navAddress=stop.getString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();
@@ -2202,7 +2216,7 @@ public class MainActivity extends Activity {
      for(String s:routeSlots){Button b=slotButtons.get(s);if(b!=null){b.setText(RouteInstaller.label(this,s));if("EX".equals(s))b.setVisibility(hasRoute(s)?android.view.View.VISIBLE:android.view.View.GONE);}}
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
-    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); }
+    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
     @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }

@@ -307,8 +307,7 @@ public class MainActivity extends Activity {
             android.net.Uri.parse("osmand.api://navigate?dest_lat="+lat+"&dest_lon="+lon+"&dest_name="+android.net.Uri.encode(navAddress)+"&profile=car&force=1"));
         osm.setPackage("net.osmand");
         navActive=true;mapsPrepared=false;showingGoogle=false;
-        if(android.provider.Settings.canDrawOverlays(this))showFloating();
-        else Toast.makeText(this,"Enable floating controls in Navigation settings",Toast.LENGTH_LONG).show();
+        if(!android.provider.Settings.canDrawOverlays(this)) Toast.makeText(this,"Enable floating controls in Navigation settings",Toast.LENGTH_LONG).show();
         if(prefs().getBoolean("prepare_google",true)){
             try{
                 android.content.Intent g=new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://maps.google.com/maps?daddr="+lat+","+lon+"&dirflg=d"));
@@ -325,18 +324,24 @@ public class MainActivity extends Activity {
     }
     private void showFloating(){
         hideFloating();
-        if(!navActive||!android.provider.Settings.canDrawOverlays(this))return;
+        if(!android.provider.Settings.canDrawOverlays(this))return;
         if(prefs().getBoolean("float_list",true))addFloating("list","LIST",()->{
             android.content.Intent i=new android.content.Intent(this,MainActivity.class);
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         });
-        if(prefs().getBoolean("float_address",true))addFloating("address",navAddress,()->{
-            if(!mapsPrepared)return;
+        String address=navActive?navAddress:"";
+        if(address.isEmpty()&&deliveryRoute!=null){JSONArray stops=deliveryRoute.optJSONArray("stops");JSONObject stop=stops==null?null:stops.optJSONObject(nextStop);if(stop!=null)address=stop.optString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();}
+        if(address.isEmpty())address="OsmAnd";
+        if(prefs().getBoolean("float_address",true))addFloating("address",address,()->{
+            if(!mapsPrepared){launchOsmAnd();return;}
             String pkg=showingGoogle?"net.osmand":"com.google.android.apps.maps";
             android.content.Intent i=getPackageManager().getLaunchIntentForPackage(pkg);
             if(i!=null)try{i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);showingGoogle=!showingGoogle;}catch(Exception e){logDebug("FOB toggle "+e);}
         });
+    }
+    private void launchOsmAnd(){
+        try{android.content.Intent i=getPackageManager().getLaunchIntentForPackage("net.osmand");if(i==null){Toast.makeText(this,"OsmAnd unavailable",Toast.LENGTH_SHORT).show();return;}i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);showingGoogle=false;}catch(Exception e){logDebug("OsmAnd open "+e);Toast.makeText(this,"Unable to open OsmAnd",Toast.LENGTH_SHORT).show();}
     }
     private void cancelNavigation(){
         navHandler.removeCallbacksAndMessages(null);navActive=false;mapsPrepared=false;hideFloating();
@@ -889,6 +894,8 @@ public class MainActivity extends Activity {
         fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,90));} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
         truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
+        Button osmButton=new Button(this);osmButton.setText("OsmAnd");osmButton.setTextColor(Color.WHITE);osmButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF245C91));osmButton.setTextSize(17);osmButton.setMinHeight(dp(56));osmButton.setMinWidth(dp(112));osmButton.setOnClickListener(v->launchOsmAnd());
+        LinearLayout.LayoutParams osmParams=new LinearLayout.LayoutParams(-2,dp(60));osmParams.leftMargin=dp(24);floating.addView(osmButton,osmParams);
         frame.addView(floating,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT));
         floating.setVisibility(android.view.View.GONE);
         menuButton.setTag(floating);
@@ -2135,7 +2142,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override public void onBackPressed(){if(moveOriginal!=null){finishMove(false);return;}super.onBackPressed();}
+    @Override public void onBackPressed(){if(moveOriginal!=null){finishMove(false);return;}moveTaskToBack(true);}
     @Override protected void onStart() { super.onStart(); mapView.onStart(); }
     private final android.content.BroadcastReceiver routeChanged=new android.content.BroadcastReceiver(){
  @Override public void onReceive(Context c,android.content.Intent i){refreshSlotLabels();if(java.util.Objects.equals(i.getStringExtra("route"),pendingSlot)&&pendingSlot!=null)showSavedRoute(pendingSlot);}
@@ -2179,7 +2186,7 @@ public class MainActivity extends Activity {
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
     @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); }
-    @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); }
+    @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
     @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
     @Override public void onLowMemory() { super.onLowMemory(); mapView.onLowMemory(); }

@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
         prefs().edit().putBoolean("truck_gps_enabled",enabled).apply();
         if(!enabled){
             followTruck=false;
+            hideTruckZoom();
             boolean foreground=gpsForeground;
             stopTruckGps();
             gpsForeground=foreground;
@@ -122,9 +123,53 @@ public class MainActivity extends Activity {
     private double presetTruckZoom(){return prefs().getInt("truck_zoom_tenths",170)/10.0;}
     private int mapPanelInset(){if(rootFrame==null||deliveryRoute==null||panelCollapsed||deliveryPanel==null)return 0;return Math.max(0,deliveryPanel.getLayoutParams().width);}
     private void fitVisibleRoute(){int right=mapPanelInset();int w=rootFrame==null?getResources().getDisplayMetrics().widthPixels:rootFrame.getWidth();int margin=Math.min(90,Math.max(8,(w-right)/4));readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(routeBounds,margin,margin,right+margin,margin));}
+    private LinearLayout truckZoomControls;
+    private final android.os.Handler truckZoomHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable truckZoomTimeout=()->hideTruckZoom();
+    private void hideTruckZoom(){
+        truckZoomHandler.removeCallbacks(truckZoomTimeout);
+        if(truckZoomControls!=null)truckZoomControls.setVisibility(android.view.View.GONE);
+    }
+    private void positionTruckZoom(){
+        if(truckZoomControls==null)return;
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)truckZoomControls.getLayoutParams();
+        lp.rightMargin=mapPanelInset()+dp(8);
+        truckZoomControls.setLayoutParams(lp);
+    }
+    private void showTruckZoom(){
+        if(truckZoomControls==null||!followTruck)return;
+        positionTruckZoom();
+        truckZoomControls.setVisibility(android.view.View.VISIBLE);
+        truckZoomControls.bringToFront();
+        truckZoomHandler.removeCallbacks(truckZoomTimeout);
+        truckZoomHandler.postDelayed(truckZoomTimeout,10000);
+    }
+    private void adjustTruckZoom(double delta){
+        if(!followTruck||readyMap==null)return;
+        pendingTruckZoom=false;
+        org.maplibre.android.camera.CameraPosition current=readyMap.getCameraPosition();
+        org.maplibre.android.camera.CameraPosition.Builder camera=new org.maplibre.android.camera.CameraPosition.Builder(current).zoom(Math.max(readyMap.getMinZoomLevel(),Math.min(readyMap.getMaxZoomLevel(),current.zoom+delta)));
+        if(freshTruckFix())camera.target(new LatLng(truckFix.getLatitude(),truckFix.getLongitude())).bearing(0).padding(new double[]{0,0,mapPanelInset(),0});
+        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newCameraPosition(camera.build()));
+        showTruckZoom();
+    }
+    private void createTruckZoom(FrameLayout frame){
+        truckZoomControls=new LinearLayout(this);truckZoomControls.setOrientation(LinearLayout.VERTICAL);
+        for(int i=0;i<2;i++){
+            final double delta=i==0?-0.5:0.5;
+            TextView button=new TextView(this);button.setText(i==0?"−":"+");button.setTextSize(44);button.setGravity(Gravity.CENTER);button.setTextColor(Color.WHITE);button.setShadowLayer(dp(2),0,0,0xCC000000);
+            button.setContentDescription(i==0?"Zoom out":"Zoom in");
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(0x18000000);bg.setCornerRadius(dp(18));bg.setStroke(dp(2),0x99FFFFFF);button.setBackground(bg);
+            LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(dp(70),dp(70));if(i==1)bp.topMargin=dp(4);
+            truckZoomControls.addView(button,bp);button.setOnClickListener(v->adjustTruckZoom(delta));
+        }
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.RIGHT);lp.bottomMargin=dp(8);
+        frame.addView(truckZoomControls,lp);hideTruckZoom();
+    }
     private void setFollowTruck(boolean follow){
         followTruck=follow&&truckGpsEnabled();
         pendingTruckZoom=followTruck&&prefs().getBoolean("truck_zoom_enabled",false);
+        if(!followTruck)hideTruckZoom();
         if(followTruck){lockNorth();startTruckGps(true);if(freshTruckFix())centerTruck();}
         renderTruck();
     }
@@ -246,6 +291,7 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams gp=(FrameLayout.LayoutParams)deliveryGrab.getLayoutParams();gp.rightMargin=panelCollapsed?0:width;deliveryGrab.setLayoutParams(gp);
         deliveryPanel.setVisibility(deliveryRoute!=null&&!panelCollapsed?android.view.View.VISIBLE:android.view.View.GONE);
         deliveryGrab.setVisibility(deliveryRoute!=null?android.view.View.VISIBLE:android.view.View.GONE);
+        positionTruckZoom();
         if(followTruck&&freshTruckFix())centerTruck();
     }
     private void wireGrab(android.view.View v){
@@ -924,13 +970,14 @@ public class MainActivity extends Activity {
         Button fit=new Button(this); fit.setText("Fit Route");
         fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();fitVisibleRoute();} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
-        truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
+        truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->{setFollowTruck(!followTruck);if(followTruck)showTruckZoom();});floating.addView(truckButton);
         Button osmButton=new Button(this);osmButton.setText("OsmAnd");osmButton.setTextColor(Color.WHITE);osmButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF245C91));osmButton.setTextSize(17);osmButton.setMinHeight(dp(56));osmButton.setMinWidth(dp(112));osmButton.setOnClickListener(v->launchOsmAnd());
         LinearLayout.LayoutParams osmParams=new LinearLayout.LayoutParams(-2,dp(60));osmParams.leftMargin=dp(24);floating.addView(osmButton,osmParams);
         frame.addView(floating,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT));
         floating.setVisibility(android.view.View.GONE);
         menuButton.setTag(floating);
         createDeliveryPanel(frame);
+        createTruckZoom(frame);
         controls.bringToFront();floating.bringToFront();
         restoringView=prefs().contains("view_lat");
         String savedSlot=prefs().getString("view_slot","");
@@ -2217,9 +2264,9 @@ public class MainActivity extends Activity {
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
     @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); }
-    @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
+    @Override protected void onPause() { hideTruckZoom();stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
-    @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { hideTruckZoom();stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
     @Override public void onLowMemory() { super.onLowMemory(); mapView.onLowMemory(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state); mapView.onSaveInstanceState(state);

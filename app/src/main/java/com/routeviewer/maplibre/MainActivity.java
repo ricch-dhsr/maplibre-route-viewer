@@ -1873,6 +1873,8 @@ public class MainActivity extends Activity {
         Spinner position=new Spinner(this);List<String> choices=new ArrayList<>();choices.add("0 — Before first delivery");
         for(int i=0;i<stops.length();i++)choices.add((i+1)+" — "+stops.optJSONObject(i).optString("address"));
         position.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,choices));position.setSelection(draftIndex);form.addView(position);
+        Button noAddress=new Button(this);noAddress.setText("Do Not Use Address");form.addView(noAddress);
+        noAddress.setOnClickListener(v->saveDraft("Added",position.getSelectedItemPosition()));
         draftDialog=new android.app.AlertDialog.Builder(this).setTitle("Add delivery to "+draftSlot).setView(form).setNegativeButton("Cancel",(d,w)->cancelDraft()).setNeutralButton("Minimize",(d,w)->{
             draftAddress=address.getText().toString();draftIndex=position.getSelectedItemPosition();
             draftResume=new Button(this);draftResume.setText("New delivery • reopen");draftResume.setTextColor(0xFFE88A19);
@@ -1881,9 +1883,12 @@ public class MainActivity extends Activity {
         draftDialog.setOnCancelListener(d->cancelDraft());draftDialog.show();
         draftDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String name=address.getText().toString().trim();if(name.isEmpty()){address.setError("Enter delivery address");return;}
-            try{insertDelivery(draftSlot,draftOriginal,draftPoint,name,position.getSelectedItemPosition());draftDialog.dismiss();cancelDraft();}
-            catch(Exception e){Toast.makeText(this,"Cannot add delivery: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+            saveDraft(name,position.getSelectedItemPosition());
         });
+    }
+    private void saveDraft(String name,int index){
+        try{insertDelivery(draftSlot,draftOriginal,draftPoint,name,index);draftDialog.dismiss();cancelDraft();}
+        catch(Exception e){Toast.makeText(this,"Cannot add delivery: "+e.getMessage(),Toast.LENGTH_LONG).show();}
     }
     private JSONObject draftLeg(JSONObject a,JSONObject b)throws Exception{
         JSONArray pts=new JSONArray();for(JSONObject s:new JSONObject[]{a,b})pts.put(new JSONObject().put("latitude",s.getDouble("lat")).put("longitude",s.getDouble("lon")));

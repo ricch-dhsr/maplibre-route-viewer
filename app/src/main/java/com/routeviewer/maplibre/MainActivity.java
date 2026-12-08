@@ -2169,8 +2169,19 @@ public class MainActivity extends Activity {
             }
             for(int i=0;i<stops.length();i++){
                 JSONObject s=stops.getJSONObject(i);if(s.optBoolean("deleted")||(!s.optBoolean("added")&&!s.optBoolean("relocated")))continue;
-                double lat=s.getDouble("lat"),lon=s.getDouble("lon");double[] hit=nearestLeg(legs,lat,lon);
-                if(hit[0]>=0&&hit[1]>10)unrouted.add(Feature.fromGeometry(LineString.fromLngLats(java.util.Arrays.asList(Point.fromLngLat(lon,lat),Point.fromLngLat(hit[3],hit[2])))));
+                double lat=s.getDouble("lat"),lon=s.getDouble("lon");
+                if(s.optBoolean("added")){
+                    JSONObject previous=shop;
+                    for(int j=i-1;j>=0;j--){
+                        JSONObject candidate=stops.getJSONObject(j);
+                        if(!candidate.optBoolean("deleted")){previous=candidate;break;}
+                    }
+                    if(previous!=null)unrouted.add(Feature.fromGeometry(LineString.fromLngLats(java.util.Arrays.asList(
+                        checkedPoint(previous.getDouble("lat"),previous.getDouble("lon")),checkedPoint(lat,lon)))));
+                }else{
+                    double[] hit=nearestLeg(legs,lat,lon);
+                    if(hit[0]>=0&&hit[1]>10)unrouted.add(Feature.fromGeometry(LineString.fromLngLats(java.util.Arrays.asList(Point.fromLngLat(lon,lat),Point.fromLngLat(hit[3],hit[2])))));
+                }
             }
             readyStyle.addSource(new GeoJsonSource("route-source",FeatureCollection.fromFeatures(lines)));
             addStyledRouteLine(readyStyle,"tomtom-route-line",lines);

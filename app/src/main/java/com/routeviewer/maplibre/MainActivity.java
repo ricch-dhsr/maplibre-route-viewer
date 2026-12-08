@@ -356,7 +356,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){logDebug("External navigation "+e);Toast.makeText(this,"Invalid external destination or navigation launch failed",Toast.LENGTH_LONG).show();}
     }
     @Override protected void onNewIntent(android.content.Intent intent){
-        super.onNewIntent(intent);setIntent(intent);
+        super.onNewIntent(intent);setIntent(intent);receiveSharedLocation(intent);
     }
     private void launchDestination(JSONObject stop) throws Exception {
         navHandler.removeCallbacksAndMessages(null);
@@ -782,6 +782,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        receiveSharedLocation(getIntent());
         markerPercent=Math.max(20,Math.min(200,getPreferences(MODE_PRIVATE).getInt("marker_percent",75)));
         registerReceiver(routeChanged,new android.content.IntentFilter("com.routeviewer.maplibre.ROUTE_CHANGED"));
         MapLibre.getInstance(this);
@@ -954,6 +955,7 @@ public class MainActivity extends Activity {
         Button fit=new Button(this); fit.setText("Fit Route");
         fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();fitVisibleRoute();} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
+        Button paste=new Button(this);paste.setText("Paste Location");floating.addView(paste);paste.setOnClickListener(v->pasteLocation());
         truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
         Button osmButton=new Button(this);osmButton.setText("OsmAnd");osmButton.setTextColor(Color.WHITE);osmButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF245C91));osmButton.setTextSize(17);osmButton.setMinHeight(dp(56));osmButton.setMinWidth(dp(112));osmButton.setOnClickListener(v->launchOsmAnd());
         LinearLayout.LayoutParams osmParams=new LinearLayout.LayoutParams(-2,dp(60));osmParams.leftMargin=dp(24);floating.addView(osmButton,osmParams);
@@ -1067,6 +1069,7 @@ public class MainActivity extends Activity {
                 reloadCamera=null; reloading=false;
                 if(restoringView){restoreView();restoringView=false;hideControls();saveView();}
                 mapView.postDelayed(() -> snapshotDebug("style + 5 seconds"),5000);
+                processSharedLocation();
             });
     }
 
@@ -1825,13 +1828,30 @@ public class MainActivity extends Activity {
         JSONArray legs=route.optJSONArray("original_legs");return legs==null?route.getJSONArray("legs"):legs;
     }
     private int suggestedIndex(JSONObject route,LatLng point)throws Exception{
-        double[] hit=nearestLeg(originalLegs(route),point.getLatitude(),point.getLongitude());
-        JSONArray stops=route.getJSONArray("stops");
-        int after=(int)hit[0]+(route.optJSONObject("shop")==null?1:0);
-        if(hit[0]<0)return 0;
-        int n=0,i=0;
-        while(i<stops.length()&&n<after){if(!stops.getJSONObject(i).optBoolean("added"))n++;i++;}
-        return i;
+        JSONArray stops=route.getJSONArray("stops"),legs=route.getJSONArray("legs");
+        int first=Math.max(0,Math.min(nextStop,stops.length()));
+        JSONObject shop=route.optJSONObject("shop");
+        double best=Double.POSITIVE_INFINITY;int chosen=first;
+        for(int i=first;i<=stops.length();i++){
+            if(i<stops.length()&&stops.getJSONObject(i).optBoolean("deleted"))continue;
+            JSONObject a=i==0?shop:stops.getJSONObject(i-1);
+            JSONObject b=i==stops.length()?shop:stops.getJSONObject(i);
+            if(i==first&&freshTruckFix())a=new JSONObject().put("lat",truckFix.getLatitude()).put("lon",truckFix.getLongitude());
+            else if(i>0){int j=i-1;while(j>=0&&stops.getJSONObject(j).optBoolean("deleted"))j--;a=j<0?shop:stops.getJSONObject(j);}
+            double direct=a==null||b==null?0:locationDistance(a,new LatLng(b.getDouble("lat"),b.getDouble("lon")));
+            double cost=locationDistance(a,point)+locationDistance(b,point)-direct;
+            int leg=i-(shop==null?1:0);
+            if(!(i==first&&freshTruckFix())&&leg>=0&&leg<legs.length()&&!legs.getJSONObject(leg).optBoolean("unrouted")&&(i==0||!stops.getJSONObject(i-1).optBoolean("deleted"))){
+                double[] hit=nearestLeg(new JSONArray().put(legs.getJSONObject(leg)),point.getLatitude(),point.getLongitude());
+                if(hit[0]>=0)cost=Math.min(cost,2*hit[1]);
+            }
+            if(cost<best){best=cost;chosen=i;}
+        }
+        return chosen;
+    }
+    private double locationDistance(JSONObject stop,LatLng point)throws Exception{
+        if(stop==null)return 0;
+        return Math.hypot((stop.getDouble("lon")-point.getLongitude())*Math.cos(Math.toRadians(point.getLatitude())),stop.getDouble("lat")-point.getLatitude())*111195;
     }
     private void cancelDraft(){
         clearDraftMarker();draftPoint=null;draftOriginal=null;
@@ -1894,11 +1914,100 @@ public class MainActivity extends Activity {
         finally{logDebug("ADD ADDRESS result "+result+" elapsed="+(android.os.SystemClock.elapsedRealtime()-start)+"ms");}
         return result;
     }
-    private void beginAddDelivery(LatLng point){
+    private String pendingSharedLocation;
+    private void receiveSharedLocation(android.content.Intent intent){
+        if(intent!=null&&android.content.Intent.ACTION_SEND.equals(intent.getAction())){
+            CharSequence value=intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
+            if(value!=null)pendingSharedLocation=value.toString();
+            intent.removeExtra(android.content.Intent.EXTRA_TEXT);
+        }
+    }
+    private void processSharedLocation(){
+        if(pendingSharedLocation==null||readyStyle==null)return;
+        String value=pendingSharedLocation;pendingSharedLocation=null;
+        mapView.post(()->parseSharedLocation(value));
+    }
+    private void pasteLocation(){
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        String value="";
+        if(clipboard!=null&&clipboard.hasPrimaryClip()){
+            ClipData clip=clipboard.getPrimaryClip();
+            if(clip!=null&&clip.getItemCount()>0)value=clip.getItemAt(0).coerceToText(this).toString();
+        }
+        android.widget.EditText input=new android.widget.EditText(this);input.setText(value);input.setHint("Coordinates or shared map link");
+        new android.app.AlertDialog.Builder(this).setTitle("Paste Location").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,w)->parseSharedLocation(input.getText().toString())).show();
+    }
+    private static final String COORD="([+-]?\\d{1,3}(?:\\.\\d+)?)";
+    private static final String PAIR=COORD+"(?:\\s*,\\s*|\\s+)"+COORD;
+    private void parseSharedLocation(String raw){
+        if(raw==null||raw.trim().isEmpty()||raw.length()>16000){locationMessage("No valid location text");return;}
+        if(deliveryRoute==null||pendingSlot==null||readyStyle==null){locationMessage("Open the route to add a location, then paste or share again");return;}
+        if(moveOriginal!=null||draftOriginal!=null||relocatingIndex>=0){locationMessage("Finish or cancel the current edit first");return;}
+        String value=raw.trim();
+        try{
+            java.util.regex.Matcher match=java.util.regex.Pattern.compile("^"+PAIR+"$").matcher(value);
+            String name=null;
+            if(!match.find()){
+                match=java.util.regex.Pattern.compile("(?i)(?:geo:|[?&](?:pin|q|query|destination)=|!3d)"+COORD+"(?:\\s*,\\s*|!4d)"+COORD+"(?![\\d.])").matcher(value);
+                if(!match.find()){
+                    if(value.matches("https://maps\\.app\\.goo\\.gl/[A-Za-z0-9_-]+/?")){
+                        resolveSharedGoogle(value);return;
+                    }
+                    locationMessage("No destination coordinates found. Copy the latitude and longitude from Maps instead.");return;
+                }
+                if(value.contains("Location: geo:")){
+                    name=value.substring(0,value.indexOf("Location: geo:")).trim();
+                    if(name.isEmpty())name=null;
+                }
+            }
+            double lat=Double.parseDouble(match.group(1)),lon=Double.parseDouble(match.group(2));
+            checkedPoint(lat,lon);
+            LatLng point=new LatLng(lat,lon);
+            final String address=name;
+            JSONArray stops=deliveryRoute.getJSONArray("stops");
+            for(int i=0;i<stops.length();i++){
+                JSONObject stop=stops.getJSONObject(i);
+                if(locationDistance(stop,point)<=10){
+                    new android.app.AlertDialog.Builder(this).setTitle("Possible duplicate delivery").setMessage("Stop "+(i+1)+": "+stop.optString("address")+"\nAdd another delivery here?").setNegativeButton("Cancel",null).setPositiveButton("Add anyway",(d,w)->openSharedDraft(point,address)).show();return;
+                }
+            }
+            openSharedDraft(point,address);
+        }catch(Exception e){locationMessage("Cannot read location: "+e.getMessage());}
+    }
+    private void locationMessage(String message){Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
+    private void openSharedDraft(LatLng point,String address){
+        if(deliveryRoute==null||pendingSlot==null||readyMap==null)return;
+        setFollowTruck(false);
+        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngZoom(point,17));
+        final JSONObject expected=deliveryRoute;
+        mapView.postDelayed(()->{if(!isFinishing()&&deliveryRoute==expected&&draftOriginal==null)beginAddDelivery(point,address);},800);
+    }
+    private void resolveSharedGoogle(String url){
+        final JSONObject expected=deliveryRoute;
+        locationMessage("Resolving Google Maps link...");
+        new Thread(()->{
+            try{
+                okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder().callTimeout(12,java.util.concurrent.TimeUnit.SECONDS).build();
+                String expanded;
+                try(okhttp3.Response response=client.newCall(new okhttp3.Request.Builder().url(url).build()).execute()){
+                    expanded=response.request().url().toString();
+                }
+                String decoded=android.net.Uri.decode(expanded);
+                runOnUiThread(()->{
+                    if(isFinishing()||deliveryRoute!=expected)return;
+                    if(expanded.equals(url)||expanded.startsWith("https://maps.app.goo.gl/"))locationMessage("Cannot resolve Google link. Copy coordinates instead.");
+                    else parseSharedLocation(decoded);
+                });
+            }catch(Exception e){runOnUiThread(()->locationMessage("Google link requires internet. Copy coordinates instead."));}
+        }).start();
+    }
+
+    private void beginAddDelivery(LatLng point){beginAddDelivery(point,null);}
+    private void beginAddDelivery(LatLng point,String suppliedAddress){
         if(deliveryRoute==null||readyStyle==null||pendingSlot==null)return;
         if(deliveryRoute.optJSONArray("stops").length()>=150)return;
         try{
-            if(draftOriginal!=deliveryRoute){cancelDraft();draftOriginal=deliveryRoute;draftSlot=pendingSlot;draftAddress=suggestDraftAddress(point);}
+            if(draftOriginal!=deliveryRoute){cancelDraft();draftOriginal=deliveryRoute;draftSlot=pendingSlot;draftAddress=suppliedAddress==null?suggestDraftAddress(point):suppliedAddress;}
             draftPoint=point;draftIndex=suggestedIndex(draftOriginal,point);
             clearDraftMarker();
             readyStyle.addSource(new GeoJsonSource("draft-delivery-source",Feature.fromGeometry(Point.fromLngLat(point.getLongitude(),point.getLatitude()))));
@@ -2353,7 +2462,7 @@ public class MainActivity extends Activity {
      for(String s:routeSlots){Button b=slotButtons.get(s);if(b!=null){b.setText(RouteInstaller.label(this,s));if("EX".equals(s))b.setVisibility(hasRoute(s)?android.view.View.VISIBLE:android.view.View.GONE);}}
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
-    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); }
+    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); processSharedLocation(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
     @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }

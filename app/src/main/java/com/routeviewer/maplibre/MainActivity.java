@@ -358,7 +358,32 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(android.content.Intent intent){
         super.onNewIntent(intent);setIntent(intent);receiveSharedLocation(intent);
     }
+    private boolean viewingOsmLocation=false;
+    private void clearOsmLocation(){
+        try{
+            android.content.Intent i=new android.content.Intent("net.osmand.osmandapidemo.CLEAR_LOCATION_SILENT");
+            i.setPackage("net.osmand.osmandapidemo");
+            sendBroadcast(i);
+        }catch(Exception e){logDebug("OsmAnd marker clear "+e);}
+        viewingOsmLocation=false;
+    }
+    private void viewInOsmAnd(JSONObject stop){
+        try{
+            JSONObject payload=new JSONObject();
+            payload.put("address",stop.getString("address"));
+            payload.put("lat",stop.getDouble("lat"));
+            payload.put("lon",stop.getDouble("lon"));
+            payload.put("zoom",20);
+            android.content.Intent i=new android.content.Intent("net.osmand.osmandapidemo.SHOW_ROUTE");
+            i.setClassName("net.osmand.osmandapidemo","main.java.net.osmand.osmandapidemo.MainActivity");
+            i.putExtra("command","show_location");
+            i.putExtra("location_json",payload.toString());
+            viewingOsmLocation=true;
+            startActivity(i);
+        }catch(Exception e){viewingOsmLocation=false;logDebug("OsmAnd location "+e);Toast.makeText(this,"Unable to open OsmAnd Location Manager",Toast.LENGTH_LONG).show();}
+    }
     private void launchDestination(JSONObject stop) throws Exception {
+        clearOsmLocation();
         navHandler.removeCallbacksAndMessages(null);
         navAddress=stop.getString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();
         String lat=String.valueOf(stop.getDouble("lat")),lon=String.valueOf(stop.getDouble("lon"));
@@ -601,9 +626,11 @@ public class MainActivity extends Activity {
         if(moveOriginal!=null)return;
         JSONObject expected=deliveryRoute;if(expected==null)return;
         JSONObject s=expected.optJSONArray("stops").optJSONObject(index);if(s==null)return;
-        String[] options={"Navigate","Edit address","Change marker location","Move delivery in list",s.optBoolean("deleted")?"Restore delivery":"Remove delivery","📍 Location View","Tasker options"};
+        String[] options={"Navigate","Edit address","Change marker location","Move delivery in list",s.optBoolean("deleted")?"Restore delivery":"Remove delivery","📍 Location View","View in OsmAnd","Tasker options"};
         new android.app.AlertDialog.Builder(this).setTitle((index+1)+" — "+s.optString("address")).setItems(options,(d,w)->{
             if(expected!=deliveryRoute)return;
+            if(w==6){viewInOsmAnd(s);return;}
+            if(w>6)w--;
             if(w==0){selectDelivery(index,false);return;}
             if(w==1){
                 android.widget.EditText input=new android.widget.EditText(this);input.setText(s.optString("address"));
@@ -706,7 +733,7 @@ public class MainActivity extends Activity {
                 for(int i=0;i<stops.length();i++)((LinearLayout)deliveryRows.getChildAt(i*2)).getChildAt(1).setBackgroundColor(stops.optJSONObject(i).optBoolean("deleted")?0xFFFCE1E1:i==nextStop?0xFF8DDC91:Color.WHITE);
                 deliveryScroll.scrollTo(0,y);
             }
-            if(longPress||!prefs().getBoolean("native_nav",true))sendBroadcast(intent);else launchDestination(s);logDebug("LIST "+(longPress?"long":"tap")+" "+(index+1));
+            if(longPress||!prefs().getBoolean("native_nav",true)){clearOsmLocation();sendBroadcast(intent);}else launchDestination(s);logDebug("LIST "+(longPress?"long":"tap")+" "+(index+1));
         }catch(Exception e){logDebug("LIST error "+e);Toast.makeText(this,"Selection failed: "+e.getMessage(),Toast.LENGTH_LONG).show();}
     }
 
@@ -2492,7 +2519,7 @@ public class MainActivity extends Activity {
      for(String s:routeSlots){Button b=slotButtons.get(s);if(b!=null){b.setText(RouteInstaller.label(this,s));if("EX".equals(s))b.setVisibility(hasRoute(s)?android.view.View.VISIBLE:android.view.View.GONE);}}
      if(deleteExButton!=null)deleteExButton.setVisibility(hasRoute("EX")?android.view.View.VISIBLE:android.view.View.GONE);
  }
-    @Override protected void onResume() { super.onResume(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); processSharedLocation(); }
+    @Override protected void onResume() { super.onResume(); clearOsmLocation(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); processSharedLocation(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
     @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }

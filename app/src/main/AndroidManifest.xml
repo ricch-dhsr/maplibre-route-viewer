@@ -9,6 +9,7 @@
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
   </activity>
+ <activity android:name=".CustomPickerActivity" android:exported="true" />
  <receiver android:name=".ExternalNavigationReceiver" android:exported="true"><intent-filter><action android:name="com.routeviewer.maplibre.NAVIGATE"/></intent-filter></receiver>
  <receiver android:name=".RouteInstaller" android:exported="true"/>
  <service android:name=".NavigationStopListener" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>

@@ -9,8 +9,8 @@ android {
         applicationId 'com.routeviewer.maplibre'
         minSdk 26
         targetSdk 28
-        versionCode 47
-        versionName "1.4.45"
+        versionCode 48
+        versionName "1.4.46-office-picker"
     }
     signingConfigs {
         persistent {

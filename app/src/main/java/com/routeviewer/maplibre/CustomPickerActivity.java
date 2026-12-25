@@ -36,8 +36,8 @@ public class CustomPickerActivity extends Activity {
   LinearLayout buttons=new LinearLayout(this);
   Button cancel=new Button(this);cancel.setText("Cancel");cancel.setOnClickListener(v->finish());
   use=new Button(this);use.setText("Use location");use.setEnabled(false);
-  use.setOnClickListener(v->{if(selected!=null&&ready){setResult(RESULT_OK,new Intent().putExtra("lat",selected.getLatitude()).putExtra("lon",selected.getLongitude()));finish();}});
-  buttons.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(use,new LinearLayout.LayoutParams(0,-2,1));root.addView(buttons);setContentView(root);
+  use.setOnClickListener(v->{if(selected!=null&&ready){setResult(RESULT_OK,new Intent().putExtra("lat",selected.getLatitude()).putExtra("lon",selected.getLongitude()).putExtra("request_id",getIntent().getStringExtra("request_id")));finish();}});
+  Button ticket=new Button(this);ticket.setText("View Ticket");ticket.setOnClickListener(v->showTicket());if(getIntent().hasExtra("ticket_uri"))buttons.addView(ticket,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));buttons.addView(use,new LinearLayout.LayoutParams(0,-2,1));root.addView(buttons);setContentView(root);
   mapView.onCreate(state);
   mapView.getMapAsync(map->{
    JSONObject first=points.optJSONObject(0);
@@ -61,6 +61,32 @@ public class CustomPickerActivity extends Activity {
     map.addOnMapLongClickListener(point->{selected=point;sel.setGeoJson(Feature.fromGeometry(Point.fromLngLat(point.getLongitude(),point.getLatitude())));status.setText(String.format(Locale.US,"Selected: %.6f, %.6f",point.getLatitude(),point.getLongitude()));use.setEnabled(true);return true;});
    });
   });
+ }
+ private void showTicket(){
+  String raw=getIntent().getStringExtra("ticket_uri");
+  if(raw==null || !raw.startsWith("content://")){Toast.makeText(this,"Original ticket unavailable",Toast.LENGTH_LONG).show();return;}
+  final android.net.Uri uri=android.net.Uri.parse(raw);
+  new Thread(()->{
+   android.graphics.Bitmap bitmap=null;
+   try {
+    android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();
+    opts.inJustDecodeBounds=true;
+    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){android.graphics.BitmapFactory.decodeStream(in,null,opts);}
+    if(opts.outWidth<=0 || opts.outHeight<=0)throw new java.io.IOException("Invalid image");
+    opts.inSampleSize=1;
+    while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>2400)opts.inSampleSize*=2;
+    opts.inJustDecodeBounds=false;
+    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){bitmap=android.graphics.BitmapFactory.decodeStream(in,null,opts);}
+   }catch(Exception e){}
+   final android.graphics.Bitmap photo=bitmap;
+   runOnUiThread(()->{
+    if(isFinishing()||isDestroyed()){if(photo!=null)photo.recycle();return;}
+    if(photo==null){Toast.makeText(this,"Original ticket cannot be opened",Toast.LENGTH_LONG).show();return;}
+    ImageView view=new ImageView(this);view.setAdjustViewBounds(true);view.setImageBitmap(photo);
+    android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(getIntent().getStringExtra("address")).setView(view).setPositiveButton("Back to map",null).create();
+    dialog.setOnDismissListener(d->{view.setImageDrawable(null);photo.recycle();});dialog.show();
+   });
+  }).start();
  }
  @Override protected void onStart(){super.onStart();if(mapView!=null)mapView.onStart();}
  @Override protected void onResume(){super.onResume();if(mapView!=null)mapView.onResume();}

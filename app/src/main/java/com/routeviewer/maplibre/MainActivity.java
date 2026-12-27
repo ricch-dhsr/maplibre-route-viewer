@@ -807,6 +807,8 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        logDebug("ACTIVITY_CREATE saved=" + (saved != null));
+        android.util.Log.i("RouteLifecycle", "ACTIVITY_CREATE saved=" + (saved != null));
         receiveSharedLocation(getIntent());
         markerPercent=Math.max(20,Math.min(200,getPreferences(MODE_PRIVATE).getInt("marker_percent",75)));
         registerReceiver(routeChanged,new android.content.IntentFilter("com.routeviewer.maplibre.ROUTE_CHANGED"));
@@ -2477,6 +2479,12 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed(){if(moveOriginal!=null){finishMove(false);return;}moveTaskToBack(true);}
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        String event = "CONFIG keyboard=" + newConfig.keyboard + " keyboardHidden=" + newConfig.keyboardHidden + " hardKeyboardHidden=" + newConfig.hardKeyboardHidden;
+        logDebug(event);
+        android.util.Log.i("RouteLifecycle", event);
+    }
     @Override protected void onStart() { super.onStart(); mapView.onStart(); }
     private final android.content.BroadcastReceiver routeChanged=new android.content.BroadcastReceiver(){
  @Override public void onReceive(Context c,android.content.Intent i){refreshSlotLabels();if(java.util.Objects.equals(i.getStringExtra("route"),pendingSlot)&&pendingSlot!=null)showSavedRoute(pendingSlot);}
@@ -2522,7 +2530,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); clearOsmLocation(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); processSharedLocation(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
-    @Override protected void onDestroy() { stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { android.util.Log.i("RouteLifecycle", "ACTIVITY_DESTROY finishing=" + isFinishing() + " changingConfigurations=" + isChangingConfigurations()); stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
     @Override public void onLowMemory() { super.onLowMemory(); mapView.onLowMemory(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state); mapView.onSaveInstanceState(state);

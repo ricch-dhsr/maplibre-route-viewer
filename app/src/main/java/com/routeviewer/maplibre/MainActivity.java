@@ -342,8 +342,7 @@ public class MainActivity extends Activity {
 
     private final android.os.Handler navHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final java.util.ArrayList<android.view.View> floatingViews=new java.util.ArrayList<>();
-    private String navAddress="";
-    private boolean navActive=false, mapsPrepared=false, showingGoogle=false;
+    private final NavigationHandoff navigationHandoff=new NavigationHandoff();
     private void handleExternalNavigation(){
         android.content.Intent intent=getIntent();
         if(intent==null||!"com.routeviewer.maplibre.NAVIGATE".equals(intent.getAction()))return;
@@ -382,24 +381,58 @@ public class MainActivity extends Activity {
             startActivity(i);
         }catch(Exception e){viewingOsmLocation=false;logDebug("OsmAnd location "+e);Toast.makeText(this,"Unable to open OsmAnd Location Manager",Toast.LENGTH_LONG).show();}
     }
+    private boolean dispatchGoogleDirections(NavigationHandoff.Destination destination,String reason){
+        if(!navigationHandoff.isCurrent(destination))return false;
+        String uri=destination.googleDirectionsUri();
+        String details=" address="+destination.address+" original="+destination.originalCoordinates()+" uri="+uri;
+        logDebug("NAV GOOGLE "+reason+" request"+details);
+        try{
+            android.content.Intent g=new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(uri));
+            g.setPackage("com.google.android.apps.maps");
+            if("floating".equals(reason))g.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(g);
+            navigationHandoff.googleDispatched(destination);
+            logDebug("NAV GOOGLE "+reason+" dispatched (not route confirmation)"+details);
+            return true;
+        }catch(Exception e){
+            logDebug("NAV GOOGLE "+reason+" dispatch failed"+details+" "+e);
+            return false;
+        }
+    }
     private void launchDestination(JSONObject stop) throws Exception {
+        String address=stop.getString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();
+        final NavigationHandoff.Destination destination=new NavigationHandoff.Destination(address,stop.getDouble("lat"),stop.getDouble("lon"));
         clearOsmLocation();
         navHandler.removeCallbacksAndMessages(null);
-        navAddress=stop.getString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();
-        String lat=String.valueOf(stop.getDouble("lat")),lon=String.valueOf(stop.getDouble("lon"));
+        String lat=String.valueOf(destination.lat),lon=String.valueOf(destination.lon);
         android.content.Intent osm=new android.content.Intent(android.content.Intent.ACTION_VIEW,
-            android.net.Uri.parse("osmand.api://navigate?dest_lat="+lat+"&dest_lon="+lon+"&dest_name="+android.net.Uri.encode(navAddress)+"&profile=car&force=1"));
+            android.net.Uri.parse("osmand.api://navigate?dest_lat="+lat+"&dest_lon="+lon+"&dest_name="+android.net.Uri.encode(destination.address)+"&profile=car&force=1"));
         osm.setPackage("net.osmand");
-        navActive=true;mapsPrepared=false;showingGoogle=false;
+        boolean prepareGoogle=prefs().getBoolean("prepare_google",true);
+        navigationHandoff.begin(destination,prepareGoogle);
         if(!android.provider.Settings.canDrawOverlays(this)) Toast.makeText(this,"Enable floating controls in Navigation settings",Toast.LENGTH_LONG).show();
-        if(prefs().getBoolean("prepare_google",true)){
+        boolean googleDispatched=prepareGoogle&&dispatchGoogleDirections(destination,"prepare");
+        Runnable go=()->{
+            if(!navigationHandoff.isCurrent(destination))return;
+            logDebug("NAV OSMAND start address="+destination.address+" uri="+osm.getDataString());
             try{
-                android.content.Intent g=new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://maps.google.com/maps?daddr="+lat+","+lon+"&dirflg=d"));
-                g.setPackage("com.google.android.apps.maps");startActivity(g);mapsPrepared=true;showingGoogle=true;
-            }catch(Exception e){logDebug("Google launch "+e);}
-        }
-        Runnable go=()->{try{startActivity(osm);showingGoogle=false;navHandler.postDelayed(()->{if(!navActive)return;try{android.content.Intent center=new android.content.Intent("net.osmand.osmandapidemo.CENTER_MY_POSITION");center.setPackage("net.osmand.osmandapidemo");sendBroadcast(center);}catch(Exception e){logDebug("OsmAnd center "+e);}},700);}catch(Exception e){logDebug("OsmAnd launch "+e);Toast.makeText(this,"OsmAnd launch failed",Toast.LENGTH_LONG).show();}};
-        if(mapsPrepared)navHandler.postDelayed(go,prefs().getInt("nav_delay",250));else go.run();
+                startActivity(osm);
+                navigationHandoff.osmLaunchFinished(destination,true);
+                logDebug("NAV OSMAND dispatched address="+destination.address+" coords="+destination.originalCoordinates());
+                navHandler.postDelayed(()->{
+                    if(!navigationHandoff.isCurrent(destination))return;
+                    try{
+                        android.content.Intent center=new android.content.Intent("net.osmand.osmandapidemo.CENTER_MY_POSITION");
+                        center.setPackage("net.osmand.osmandapidemo");sendBroadcast(center);
+                    }catch(Exception e){logDebug("OsmAnd center "+e);}
+                },700);
+            }catch(Exception e){
+                navigationHandoff.osmLaunchFinished(destination,false);
+                logDebug("OsmAnd launch "+e);
+                Toast.makeText(this,"OsmAnd launch failed",Toast.LENGTH_LONG).show();
+            }
+        };
+        if(googleDispatched)navHandler.postDelayed(go,prefs().getInt("nav_delay",250));else go.run();
     }
     private void hideFloating(){
         android.view.WindowManager wm=(android.view.WindowManager)getSystemService(WINDOW_SERVICE);
@@ -414,21 +447,34 @@ public class MainActivity extends Activity {
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         });
-        String address=navActive?navAddress:"";
+        final NavigationHandoff.Destination displayedDestination=navigationHandoff.current();
+        String address=displayedDestination==null?"":displayedDestination.address;
         if(address.isEmpty()&&deliveryRoute!=null){JSONArray stops=deliveryRoute.optJSONArray("stops");JSONObject stop=stops==null?null:stops.optJSONObject(nextStop);if(stop!=null)address=stop.optString("address").replaceFirst("\\s+\\d{5}(?:-\\d{4})?\\s*$","").trim();}
         if(address.isEmpty())address="OsmAnd";
         if(prefs().getBoolean("float_address",true))addFloating("address",address,()->{
-            if(!mapsPrepared){launchOsmAnd();return;}
-            String pkg=showingGoogle?"net.osmand":"com.google.android.apps.maps";
-            android.content.Intent i=getPackageManager().getLaunchIntentForPackage(pkg);
-            if(i!=null)try{i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);showingGoogle=!showingGoogle;}catch(Exception e){logDebug("FOB toggle "+e);}
+            switch(navigationHandoff.floatingTap(displayedDestination)){
+                case STALE_OVERLAY:
+                    logDebug("NAV floating ignored: destination changed");
+                    Toast.makeText(this,"Destination changed; reopen route list",Toast.LENGTH_SHORT).show();
+                    break;
+                case WAIT_FOR_OSMAND:
+                    Toast.makeText(this,"Preparing OsmAnd; try again shortly",Toast.LENGTH_SHORT).show();
+                    break;
+                case RESEND_GOOGLE:
+                    if(!dispatchGoogleDirections(displayedDestination,"floating"))
+                        Toast.makeText(this,"Unable to open Google Maps directions",Toast.LENGTH_SHORT).show();
+                    break;
+                case OPEN_OSMAND:
+                    launchOsmAnd();
+                    break;
+            }
         });
     }
     private void launchOsmAnd(){
-        try{android.content.Intent i=getPackageManager().getLaunchIntentForPackage("net.osmand");if(i==null){Toast.makeText(this,"OsmAnd unavailable",Toast.LENGTH_SHORT).show();return;}i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);showingGoogle=false;}catch(Exception e){logDebug("OsmAnd open "+e);Toast.makeText(this,"Unable to open OsmAnd",Toast.LENGTH_SHORT).show();}
+        try{android.content.Intent i=getPackageManager().getLaunchIntentForPackage("net.osmand");if(i==null){Toast.makeText(this,"OsmAnd unavailable",Toast.LENGTH_SHORT).show();return;}i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);navigationHandoff.osmBroughtForward();logDebug("NAV OSMAND foreground dispatched (no new route)");}catch(Exception e){logDebug("OsmAnd open "+e);Toast.makeText(this,"Unable to open OsmAnd",Toast.LENGTH_SHORT).show();}
     }
     private void cancelNavigation(){
-        navHandler.removeCallbacksAndMessages(null);navActive=false;mapsPrepared=false;hideFloating();
+        navHandler.removeCallbacksAndMessages(null);navigationHandoff.cancel();hideFloating();
         String result=NavigationStopListener.stopNavigation();logDebug("NAV STOP "+result);
         Toast.makeText(this,result,Toast.LENGTH_LONG).show();
     }

@@ -9,8 +9,8 @@ android {
         applicationId 'com.routeviewer.maplibre'
         minSdk 26
         targetSdk 28
-        versionCode 48
-        versionName "1.4.46"
+        versionCode 49
+        versionName "1.4.47"
     }
     signingConfigs {
         persistent {

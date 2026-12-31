@@ -17,6 +17,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test Google Maps destination handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nav-test-classes"
+          javac -d "$RUNNER_TEMP/nav-test-classes" app/src/main/java/com/routeviewer/maplibre/NavigationHandoff.java tests/navigation/NavigationHandoffTest.java
+          java -cp "$RUNNER_TEMP/nav-test-classes" com.routeviewer.maplibre.NavigationHandoffTest
       - uses: android-actions/setup-android@v3
         with:
           packages: ''

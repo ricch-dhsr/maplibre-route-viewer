@@ -1,4 +1,4 @@
-package com.orangeoil.blediagnostic;
+package com.orangeoil.blebridge;
 
 import android.app.*;
 import android.bluetooth.*;
@@ -15,8 +15,15 @@ import java.util.*;
 @SuppressWarnings("deprecation")
 public class BleService extends Service {
     static volatile boolean running;
-    static volatile String status="Idle — select a mode";
-    private static final String CHANNEL="ble_diagnostic", LOG="ble-diagnostic.log";
+    static volatile String status="Idle — select a role";
+    static volatile String currentMode="";
+    static final String QUEUE="com.orangeoil.blebridge.QUEUE", CANCEL="com.orangeoil.blebridge.CANCEL";
+    static final String PREF="bridge";
+    private byte[] pairingKey;
+    private String localToken;
+    private Protocol.Request request;
+    private boolean commandRegistered;
+    private static final String CHANNEL="ble_bridge", LOG="ble-bridge.log";
     private static final Object LOG_LOCK=new Object();
     private final Handler h=new Handler(Looper.getMainLooper());
     private BluetoothManager manager;
@@ -27,18 +34,18 @@ public class BleService extends Service {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic writeChar,ackChar;
     private UUID serviceUuid;
-    private boolean active,coded,repeat,receiver,scanning,pending;
+    private boolean active,coded,receiver,scanning,pending;
     private long queuedAt, detectedAt,connectedAt,writeAt,lastAttemptAt,deadline;
     private int messageId,frameIndex,attempts,rssi,successes,failedAttempts;
     private String linkPhy="unknown";
-    private final Random random=new java.security.SecureRandom();
-    private final Map<String,Assembly> assemblies=new HashMap<>();
-    private final LinkedHashSet<Integer> completed=new LinkedHashSet<>();
+        private final Map<String,Assembly> assemblies=new HashMap<>();
+    
     private static class Assembly {
-        final int id;
+        final int id,total;
         int next;
-        boolean complete;
-        Assembly(int i){id=i;}
+        final ByteArrayOutputStream buffer=new ByteArrayOutputStream();
+        byte[] ack;
+        Assembly(int i,int t){id=i;total=t;}
     }
     private static long now(){return SystemClock.elapsedRealtime();}
     private static String seconds(long millis){return String.format(Locale.US,"%.2f s",millis/1000.0);}
@@ -73,7 +80,7 @@ public class BleService extends Service {
         PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,BleService.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("BLE Diagnostic — "+(receiver?"receiver":"sender")).setContentText(status)
+                .setContentTitle("BLE Route Bridge — "+(receiver?"receiver":"sender")).setContentText(status)
                 .setStyle(new Notification.BigTextStyle().bigText(status)).setOngoing(true).setOnlyAlertOnce(true)
                 .setContentIntent(open).addAction(new Notification.Action.Builder(null,"Stop",stop).build()).build();
     }
@@ -82,20 +89,23 @@ public class BleService extends Service {
         if(intent==null){stopSelf();return START_NOT_STICKY;}
         if("STOP".equals(intent.getAction())){say("Stopped by user");stopSelf();return START_NOT_STICKY;}
         if(active)return START_NOT_STICKY;
-        String mode=intent.getStringExtra("mode"), code=intent.getStringExtra("code");
-        if(mode==null||code==null||!code.matches("[0-9]{4,6}")){stopSelf();return START_NOT_STICKY;}
-        receiver="receive".equals(mode);repeat="repeat".equals(mode);coded=intent.getBooleanExtra("coded",false);
-        serviceUuid=Protocol.service(code);
+        String mode=intent.getStringExtra("mode");
+        if(!"receive".equals(mode)&&!"send".equals(mode)){stopSelf();return START_NOT_STICKY;}
+        receiver="receive".equals(mode);coded=intent.getBooleanExtra("coded",false);
+        currentMode=mode;
         active=true;running=true;status="Starting "+(receiver?"receiver":"sender")+"…";
-        NotificationChannel channel=new NotificationChannel(CHANNEL,"Bluetooth test service",NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel channel=new NotificationChannel(CHANNEL,"Bluetooth route bridge",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
         try{
             startForeground(101,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            pairingKey=Protocol.decodeKey(getSharedPreferences(PREF,MODE_PRIVATE).getString("pair",""));
+            localToken=getSharedPreferences(PREF,MODE_PRIVATE).getString("local","");
+            serviceUuid=Protocol.service(pairingKey);
             manager=getSystemService(BluetoothManager.class);adapter=manager==null?null:manager.getAdapter();
             if(adapter==null||!adapter.isEnabled())throw new IllegalStateException("Bluetooth is not enabled");
             if(coded&&(!adapter.isLeCodedPhySupported()||!adapter.isLeExtendedAdvertisingSupported()))throw new IllegalStateException("Coded PHY / extended advertising unavailable");
-            record("SESSION "+mode+" | "+Build.MANUFACTURER+" "+Build.MODEL+" | Android "+Build.VERSION.RELEASE+" | "+(coded?"Coded PHY":"standard 1M")+" | code "+code);
-            if(receiver)startReceiver();else queue();
+            record("SESSION "+mode+" | "+Build.MANUFACTURER+" "+Build.MODEL+" | Android "+Build.VERSION.RELEASE+" | "+(coded?"Coded PHY":"standard 1M"));
+            if(receiver)startReceiver();else armSender();
         }catch(Exception e){fatal("Start failed: "+e.getMessage());}
         return START_NOT_STICKY;
     }
@@ -162,21 +172,23 @@ public class BleService extends Service {
                     if(c.getUuid().equals(Protocol.WRITE)&&!prepared&&offset==0&&Protocol.validFrame(copy)){
                         int id=Protocol.id(copy),index=copy[5]&255;String address=d.getAddress();
                         Assembly a=assemblies.get(address);
+                        int total=copy[4]&255;
                         if(index==0){
                             if(assemblies.size()>=16&&!assemblies.containsKey(address))assemblies.clear();
-                            a=new Assembly(id);assemblies.put(address,a);
+                            a=new Assembly(id,total);assemblies.put(address,a);
                         }
-                        if(a!=null&&a.id==id&&a.next==index){
-                            a.next++;result=BluetoothGatt.GATT_SUCCESS;
-                            if(a.next==Protocol.COUNT){
-                                a.complete=true;
-                                if(completed.add(id)){
-                                    if(completed.size()>128)completed.remove(completed.iterator().next());
-                                    successes++;
-                                    say("Received test #"+successes+" · ID "+Integer.toUnsignedString(id)+" · ACK ready");
-                                    record("Payload: "+new String(Protocol.PAYLOAD,StandardCharsets.UTF_8));
-                                }else record("Duplicate test "+Integer.toUnsignedString(id)+"; ACK repeated");
-                            }
+                        if(a!=null&&a.id==id&&a.total==total&&a.next==index){
+                            a.buffer.write(copy,6,copy.length-6);a.next++;
+                            if(a.next==total){
+                                byte[] encrypted=a.buffer.toByteArray();
+                                try{
+                                    Protocol.Decoded decoded=Protocol.decrypt(pairingKey,id,encrypted,System.currentTimeMillis());
+                                    if(handoff(decoded)){
+                                        a.ack=Protocol.ack(pairingKey,id,encrypted);
+                                        result=BluetoothGatt.GATT_SUCCESS;
+                                    }
+                                }catch(Exception ex){record("Final frame rejected (invalid key, payload, clock, or handoff): "+ex.getClass().getSimpleName());}
+                            }else result=BluetoothGatt.GATT_SUCCESS;
                         }
                     }
                     if(response)server.sendResponse(d,request,result,0,null);
@@ -187,39 +199,92 @@ public class BleService extends Service {
             if(!active||server==null)return;
             try{
                 Assembly a=assemblies.get(d.getAddress());
-                if(c.getUuid().equals(Protocol.ACK)&&offset==0&&a!=null&&a.complete){
-                    boolean accepted=server.sendResponse(d,request,BluetoothGatt.GATT_SUCCESS,0,Protocol.ack(a.id));
+                if(c.getUuid().equals(Protocol.ACK)&&offset==0&&a!=null&&a.ack!=null){
+                    boolean accepted=server.sendResponse(d,request,BluetoothGatt.GATT_SUCCESS,0,a.ack);
                     record("ACK response "+(accepted?"queued":"rejected")+" for ID "+Integer.toUnsignedString(a.id));
                 }else server.sendResponse(d,request,BluetoothGatt.GATT_FAILURE,0,null);
             }catch(Exception e){record("ACK response error: "+e);}
         });}
     };
-    private void queue(){
-        if(!active)return;
-        pending=true;messageId=random.nextInt();queuedAt=now();deadline=queuedAt+300000;
+    private boolean handoff(Protocol.Decoded decoded){
+        android.content.SharedPreferences prefs=getSharedPreferences("handoffs",MODE_PRIVATE);
+        String k=decoded.id.toString();String existing=prefs.getString(k,null);
+        if(existing!=null){
+            if(existing.startsWith("D:")){record("Duplicate authenticated request: ACK only");return true;}
+            record("Prior handoff outcome uncertain; refused replay. Check navigation manually.");return false;
+        }
+        long nowWall=System.currentTimeMillis();
+        android.content.SharedPreferences.Editor clean=prefs.edit();
+        for(Map.Entry<String,?> e:prefs.getAll().entrySet()){
+            String v=String.valueOf(e.getValue());try{if(Long.parseLong(v.substring(2))<nowWall-600000L)clean.remove(e.getKey());}catch(Exception ignored){}
+        }
+        if(!clean.commit()){record("Handoff history cleanup failed");return false;}
+        ComponentName component=new ComponentName("com.routeviewer.maplibre","com.routeviewer.maplibre.ExternalNavigationReceiver");
+        try {
+            android.content.pm.ActivityInfo ri=getPackageManager().getReceiverInfo(component,0);
+            if(!ri.enabled||!ri.applicationInfo.enabled){record("Oil Route receiver disabled");return false;}
+        }catch(Exception e){record("Oil Route receiver unavailable");return false;}
+        if(!prefs.edit().putString(k,"P:"+nowWall).commit()){record("Could not reserve request");return false;}
+        try{
+            Intent nav=new Intent("com.routeviewer.maplibre.NAVIGATE").setComponent(component).putExtra("destination",decoded.destination);
+            sendBroadcast(nav);
+        }catch(Exception e){prefs.edit().remove(k).commit();record("Oil Route handoff rejected: "+e.getClass().getSimpleName());return false;}
+        if(!prefs.edit().putString(k,"D:"+nowWall).commit()){record("Handoff broadcast sent; receipt state uncertain. Verify manually.");return false;}
+        successes++;say("Destination #"+successes+" handed off to Oil Route — ACK ready");
+        return true;
+    }
+    private final BroadcastReceiver commands=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(!active||receiver)return;
+            if(!Protocol.tokenMatches(localToken,intent.getStringExtra("auth"))){record("Unauthenticated local command ignored");return;}
+            if(CANCEL.equals(intent.getAction())){cancelPending("Cancelled — sender armed");return;}
+            if(QUEUE.equals(intent.getAction())){
+                try{queue(Protocol.destination(intent.getStringExtra("destination")));}
+                catch(Exception e){say("Destination rejected — check address¥latitude,longitude format");}
+            }
+        }
+    };
+    private void armSender(){
+        IntentFilter filter=new IntentFilter();filter.addAction(QUEUE);filter.addAction(CANCEL);
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(commands,filter,Context.RECEIVER_EXPORTED);
+        else registerReceiver(commands,filter);
+        commandRegistered=true;say("Sender armed — waiting for a destination");
+    }
+    private void stopScan(){
+        if(scanning&&scanner!=null)try{scanner.stopScan(scanCallback);}catch(Exception ignored){}
+        scanning=false;
+    }
+    private void cancelPending(String reason){
+        pending=false;h.removeCallbacks(expire);closeGatt();stopScan();request=null;say(reason);
+    }
+    private void queue(String destination)throws Exception{
+        if(!active||receiver)return;
+        Protocol.Request next=Protocol.encrypt(pairingKey,destination,System.currentTimeMillis());
+        if(pending){record("Pending request superseded by newer destination");closeGatt();h.removeCallbacks(expire);}
+        request=next;pending=true;messageId=next.wireId;queuedAt=now();deadline=queuedAt+Protocol.TTL;
         attempts=0;lastAttemptAt=0;detectedAt=connectedAt=writeAt=0;
-        say("Queued test "+Integer.toUnsignedString(messageId)+" — waiting for tablet");
+        say("Destination queued — waiting for tablet");
         if(!scanning)startScan();
-        h.removeCallbacks(expire);h.postDelayed(expire,300000);
+        h.removeCallbacks(expire);h.postDelayed(expire,Protocol.TTL);
     }
     private final Runnable expire=()->{
-        if(active&&pending){pending=false;closeGatt();failedAttempts++;say("Test expired — no ACK after 5 minutes; attempts "+attempts);stopSelf();}
+        if(active&&pending){failedAttempts++;cancelPending("Expired — no ACK in 5 minutes. Verify navigation or use Wi-Fi backup.");}
     };
     private void startScan(){
         scanner=adapter.getBluetoothLeScanner();
-        if(scanner==null){fatal("BLE scanner unavailable");return;}
+        if(scanner==null){cancelPending("BLE scanner unavailable — check Bluetooth");return;}
         try{
             ScanSettings.Builder b=new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0);
             if(coded)b.setLegacy(false).setPhy(BluetoothDevice.PHY_LE_CODED);
             else b.setLegacy(true);
             ScanFilter f=new ScanFilter.Builder().setServiceUuid(new ParcelUuid(serviceUuid)).build();
             scanner.startScan(Collections.singletonList(f),b.build(),scanCallback);scanning=true;
-        }catch(Exception e){fatal("Scan failed: "+e.getMessage());}
+        }catch(Exception e){cancelPending("Scan failed: "+e.getClass().getSimpleName());}
     }
     private final ScanCallback scanCallback=new ScanCallback(){
         @Override public void onScanResult(int type,ScanResult result){h.post(()->found(result));}
         @Override public void onBatchScanResults(List<ScanResult> results){h.post(()->{for(ScanResult r:results)found(r);});}
-        @Override public void onScanFailed(int error){h.post(()->{if(active)fatal("Scan failed: Android code "+error);});}
+        @Override public void onScanFailed(int error){h.post(()->{if(active&&pending)cancelPending("Scan failed: Android code "+error);});}
     };
     private void found(ScanResult result){
         if(!active||!pending||gatt!=null||now()>deadline||now()-lastAttemptAt<1500)return;
@@ -265,7 +330,7 @@ public class BleService extends Service {
         @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int result){h.post(()->{
             if(!current(g))return;
             if(!c.getUuid().equals(Protocol.WRITE)||result!=BluetoothGatt.GATT_SUCCESS){retry("Write failed "+result);return;}
-            if(++frameIndex<Protocol.COUNT)sendFrame(g);
+            if(request!=null&&++frameIndex<Protocol.count(request.bytes))sendFrame(g);
             else try{if(!g.readCharacteristic(ackChar))retry("ACK read rejected");}catch(Exception e){retry("ACK read exception "+e);}
         });}
         @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic c,int result){
@@ -277,7 +342,7 @@ public class BleService extends Service {
     };
     private void sendFrame(BluetoothGatt g){
         try{
-            byte[] p=Protocol.frame(messageId,frameIndex);boolean ok;
+            byte[] p=Protocol.frame(request,frameIndex);boolean ok;
             if(Build.VERSION.SDK_INT>=33)ok=g.writeCharacteristic(writeChar,p,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)==BluetoothStatusCodes.SUCCESS;
             else{writeChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);writeChar.setValue(p);ok=g.writeCharacteristic(writeChar);}
             if(!ok)retry("Frame "+frameIndex+" rejected");
@@ -285,18 +350,16 @@ public class BleService extends Service {
     }
     private void receivedAck(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] data,int result){
         if(!current(g))return;
-        if(!c.getUuid().equals(Protocol.ACK)||result!=BluetoothGatt.GATT_SUCCESS||!Protocol.ackMatches(data,messageId)){retry("ACK missing or incorrect");return;}
+        try{if(request==null||!c.getUuid().equals(Protocol.ACK)||result!=BluetoothGatt.GATT_SUCCESS||!Protocol.ackMatches(pairingKey,request,data)){retry("ACK missing or incorrect");return;}}catch(Exception e){retry("ACK authentication failed");return;}
         long done=now();pending=false;successes++;
         h.removeCallbacks(expire);
-        say("ACK #"+successes+" · total "+seconds(done-queuedAt)+" · after detection "+seconds(done-detectedAt)+" · RSSI "+rssi+" dBm");
+        say("Oil Route handoff ACK #"+successes+" · total "+seconds(done-queuedAt)+" · after detection "+seconds(done-detectedAt)+" · RSSI "+rssi+" dBm");
         record("RESULT | ID "+Integer.toUnsignedString(messageId)+" | queue-to-detect "+seconds(detectedAt-queuedAt)+" | connect "+seconds(connectedAt-detectedAt)+" | discovery "+seconds(writeAt-connectedAt)+" | transfer+ACK "+seconds(done-writeAt)+" | detection-to-ACK "+seconds(done-detectedAt)+" | total "+seconds(done-queuedAt)+" | attempts "+attempts+" | failed attempts session "+failedAttempts+" | PHY "+linkPhy);
         try{
             android.os.Vibrator v=getSystemService(android.os.Vibrator.class);
             if(v!=null&&v.hasVibrator())v.vibrate(VibrationEffect.createOneShot(170,VibrationEffect.DEFAULT_AMPLITUDE));
         }catch(Exception ignored){}
-        closeGatt();
-        if(repeat)h.postDelayed(()->{if(active)queue();},10000);
-        else stopSelf();
+        closeGatt();stopScan();request=null;
     }
     private void closeGatt(){
         h.removeCallbacks(watchdog);
@@ -304,16 +367,16 @@ public class BleService extends Service {
         if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}
     }
     @Override public void onDestroy(){
-        active=false;pending=false;running=false;h.removeCallbacksAndMessages(null);
+        active=false;pending=false;running=false;currentMode="";h.removeCallbacksAndMessages(null);
+        if(commandRegistered){try{unregisterReceiver(commands);}catch(Exception ignored){}commandRegistered=false;}
         closeGatt();
-        if(scanning&&scanner!=null)try{scanner.stopScan(scanCallback);}catch(Exception ignored){}
-        scanning=false;
+        stopScan();
         if(advertiser!=null){
             try{if(coded)advertiser.stopAdvertisingSet(extendedCallback);else advertiser.stopAdvertising(legacyCallback);}catch(Exception ignored){}
         }
         if(server!=null){try{server.close();}catch(Exception ignored){}server=null;}
         assemblies.clear();
-        if(status.startsWith("Receiver ready")||status.startsWith("Received")||status.startsWith("Queued")||status.startsWith("Tablet detected"))status="Stopped — "+status;
+        status="Stopped — "+status;
         record("Session ended · successes "+successes+" · failed attempts "+failedAttempts);
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }

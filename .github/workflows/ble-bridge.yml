@@ -1,7 +1,7 @@
-name: BLE Diagnostic APK
+name: BLE Route Bridge APK
 on:
   push:
-    branches: [ble-diagnostic-v010]
+    branches: [ble-route-bridge-v020]
   workflow_dispatch:
 jobs:
   build:
@@ -17,13 +17,13 @@ jobs:
           gradle-version: '8.9'
       - run: |
           mkdir -p /tmp/ble-test
-          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blediagnostic/Protocol.java tests/ProtocolTest.java
-          java -cp /tmp/ble-test com.orangeoil.blediagnostic.ProtocolTest
+          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blebridge/Protocol.java tests/ProtocolTest.java
+          java -cp /tmp/ble-test com.orangeoil.blebridge.ProtocolTest
       - run: gradle --no-daemon :app:assembleDebug
       - run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk BLE_Diagnostic_0_1_0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk BLE_Route_Bridge_0_2_0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: BLE_Diagnostic_0_1_0
-          path: BLE_Diagnostic_0_1_0.apk
+          name: BLE_Route_Bridge_0_2_0
+          path: BLE_Route_Bridge_0_2_0.apk

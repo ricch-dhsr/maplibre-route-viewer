@@ -1,16 +1,25 @@
-# BLE Diagnostic v0.1.0
+# BLE Route Bridge 0.2.0 — independent road pilot
 
-Isolated Android Bluetooth test (Android 12 or newer). No internet permission, no route data, no actual navigation, no changes to Tasker, Oil Route or Ticket Review. Synthetic payload sent with write responses, verified application-level receipt ACK, retry and duplicate counting protection.
+Install the same APK on Pixel and intended truck tablet. This app does not replace Ticket Review, Oil Route, Tasker, the meter, or hotspot communication. Keep diagnostic v0.1.0 installed if desired, but stop its receiver/sender before starting the bridge.
 
-## Initial test
-1. Install the SAME APK on the phone and truck tablet (not an update to any existing app).
-2. Enable Bluetooth, grant Nearby devices and (recommended) notification permission. Use the same 4–6 digit test code on both. Code is a discovery filter, NOT security.
-3. Keep Long range OFF on both for the baseline. Tablet: Start receiver. Wait for Receiver ready.
-4. Pixel: Send one test. Wait for ACK and vibration. Compare both logs. If the tablet does not advertise or the phone doesn't find it, share both logs.
-5. Parked: walk away until out of range; press Send one test while out of range, turn screen off, return to cab; observe vibration. Queue timeout 5 minutes. Receiver stays active until stopped. Do not force-stop or disable Bluetooth while testing.
-6. Repeat test every 10 seconds sends one new message after each ACK, automatically retries the current message for up to five minutes, and stops on expiration. Stop explicitly when finished.
-7. Compare Standard and Long range by stopping both, setting Long range ON on both if both report Coded PHY and extended advertising supported, and repeating. Actual link PHY is logged if Android reports it; Coded advertising alone is not proof of a Coded data link.
-8. Share both logs (chronological text). Initial detection wait includes all time out of range and retry time; detection-to-ACK describes successful attempt. Results use local monotonic clock; timestamps use device wall clock. No synchronization between devices is needed.
-9. Negative controls: stop receiver, queue phone message, confirm no ACK (then stop or restart receiver); change tablet test code and confirm no cross-code ACK. Hotspot may stay enabled throughout BLE tests, and can also be switched off for a comparison. No changes required to meter.
+## Setup (parked)
+1. On both devices enable Bluetooth, open BLE Route Bridge, grant Nearby devices and notification permissions. On tablet Generate pairing key once. Copy the random 32-hex key privately to the Pixel's pairing field. Do not share or post the key or Tasker token. Both apps store the key privately with backups disabled. Choose the same radio mode on both; Long range defaults ON because both test devices supported Coded PHY. Standard mode remains a selectable alternative.
+2. Tablet: Start tablet receiver. Confirm "Receiver ready". Oil Route 1.4.50 must already be installed with working navigation/overlay settings. Do not update or reinstall Oil Route for this pilot.
+3. Pixel: Arm Pixel sender. It runs a foreground service without active scanning until a destination is queued. Keep both services armed while making deliveries. Android may stop a service; if status is stopped, reopen and start again. If battery optimization causes a real failure, review settings then.
+4. Before integrating Tasker, perform a manual real destination test while parked: paste a valid known Oil Route destination in the exact format address¥latitude,longitude, tap Send manual destination and confirm. Tablet should open Oil Route and navigate to the chosen destination. Pixel vibrates for authenticated receiver handoff acknowledgment. ACK means Oil Route's receiver broadcast was dispatched; it is NOT proof that Android launched Oil Route or OsmAnd. Inspect the tablet. Cancel or stop nav from existing Oil Route controls as normal.
+5. Walk out and return with phone screen off in rear pocket, then repeat with normal truck door position. Do not operate while driving.
 
-This is a diagnostic, not a production navigation or authenticated transport. Public BLE test service accepts only a fixed synthetic payload. Test with a single sender and receiver, use a distinct code for additional pairs. Android foreground-service operation and physical radio performance require real-device verification. Receiver runs until user stops it; sender runs only during a pending or repeated test. Android may still suspend/terminate services; do not interpret expiry or missing log as successful receipt.
+## Tasker interface (sender must already be armed)
+- Send Intent to Broadcast Receiver:
+  Action: com.orangeoil.blebridge.QUEUE
+  Package: com.orangeoil.blebridge
+  Extra: destination:<complete existing destination variable>
+  Extra: auth:<private local authorization token from Copy Tasker authorization token on Pixel>
+  Leave component/class blank. No Activity, service, or Java Code action is needed.
+- Cancel pending destination before switching to Wi-Fi: same package and token, action com.orangeoil.blebridge.CANCEL. Alternatively open bridge and use Cancel pending destination or Stop bridge.
+- Do not run parallel Bluetooth and HTTP for same ticket. Preserve existing Wi-Fi task/settings/profile; use mutually exclusive transport selection. Confirm current sender export before editing any established Tasker tasks.
+- New destination supersedes old pending destination. Attempts continue for five minutes or until valid ACK; no scan when idle. If no ACK, inspect the truck tablet before resorting to Wi-Fi; delivery could have occurred but acknowledgment lost. A manually initiated backup can otherwise navigate again.
+- Receiver directly invokes existing Oil Route broadcast com.routeviewer.maplibre.NAVIGATE, explicit ExternalNavigationReceiver, extra destination. No new truck Tasker profile is required for this direct pilot. If Android blocks a background Activity start, report logs and use existing tablet Tasker handoff instead.
+
+## Engineering
+AES-GCM authenticated encryption, random per-request nonce/UUID, HMAC acknowledgment bound to encrypted bytes, private local command token, secret-derived BLE service UUID. Packet fragments retain the proven default BLE 20-byte write size. Timestamp validity uses device wall clock (auto time recommended); local timing is monotonic. Receiver retains recent handoff IDs on disk, skips acknowledged duplicates; interrupted handoff reservation is treated as uncertain (no false acknowledgment). Logs exclude destinations and secrets. This is a pilot: Android navigation launch and screen-off range require on-device testing. No Internet permission and no automatic fallback; Wi-Fi backup must be selected manually. The debug-signed pilot may require reinstall for a future build if signing identity changes.

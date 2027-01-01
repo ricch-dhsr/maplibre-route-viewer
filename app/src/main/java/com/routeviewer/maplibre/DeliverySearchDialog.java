@@ -22,6 +22,7 @@ final class DeliverySearchDialog {
     private String dbStatus="",osmStatus="";
     private List<DeliverySearchResults.Hit> local=Collections.emptyList(),osmHits=Collections.emptyList();
     private int generation;private Runnable pending;private Future<?> localTask,osmTask;
+    private DeliveryCatalogCache.Subscription catalogSubscription;
     DeliverySearchDialog(MainActivity activity,double lat,double lon,Actions actions){
         this.activity=activity;this.lat=lat;this.lon=lon;this.actions=actions;osm=new OsmAndDeliverySearch(activity);
     }
@@ -50,14 +51,14 @@ final class DeliverySearchDialog {
         input.requestFocus();
         input.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){changed();}public void afterTextChanged(Editable e){}});
         loading=useDb;dbStatus=useDb?"Checking optional database…":"OsmAnd only";
-        if(useDb)dbWorker.execute(()->{
-            DeliverySearchCatalog loaded=null;try{loaded=DeliverySearchCatalog.load(activity,snapshot);}catch(Exception ignored){}
-            DeliverySearchCatalog result=loaded;
-            handler.post(()->{if(closed)return;loading=false;catalog=result;dbAvailable=result!=null;dbStatus=dbAvailable?"":"OsmAnd only — optional database unavailable";if(pending==null)submitLocal(generation,input.getText().toString().trim());render();});
+        if(useDb)catalogSubscription=DeliverySearchCache.get(activity).request(snapshot,true,result->{
+            if(closed||activity.isFinishing()||activity.isDestroyed())return;
+            loading=false;catalog=result;dbAvailable=result!=null;dbStatus=dbAvailable?"":"OsmAnd only — optional database unavailable";
+            if(pending==null)submitLocal(generation,input.getText().toString().trim());render();
         });
         input.setText(initial==null?"":initial);input.setSelection(input.length());changed();
     }
-    void close(){if(closed)return;closed=true;generation++;handler.removeCallbacksAndMessages(null);dbWorker.shutdownNow();osmWorker.shutdownNow();osm.close();}
+    void close(){if(closed)return;closed=true;generation++;if(catalogSubscription!=null)catalogSubscription.cancel();catalogSubscription=null;catalog=null;handler.removeCallbacksAndMessages(null);dbWorker.shutdownNow();osmWorker.shutdownNow();osm.close();}
     private boolean active(int id){return !closed&&!activity.isFinishing()&&!activity.isDestroyed()&&id==generation;}
     private void changed(){
         generation++;if(pending!=null){handler.removeCallbacks(pending);pending=null;}if(localTask!=null)localTask.cancel(true);if(osmTask!=null)osmTask.cancel(true);

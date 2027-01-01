@@ -29,10 +29,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/search-test-classes"
-          javac -d "$RUNNER_TEMP/search-test-classes" app/src/main/java/com/routeviewer/maplibre/OfflineSearchRules.java app/src/main/java/com/routeviewer/maplibre/DeliverySearchResults.java app/src/main/java/com/routeviewer/maplibre/DeliverySearchStatus.java tests/search/*.java
+          javac -d "$RUNNER_TEMP/search-test-classes" app/src/main/java/com/routeviewer/maplibre/OfflineSearchRules.java app/src/main/java/com/routeviewer/maplibre/DeliverySearchResults.java app/src/main/java/com/routeviewer/maplibre/DeliverySearchStatus.java app/src/main/java/com/routeviewer/maplibre/DeliveryCatalogCache.java tests/search/*.java
           java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.OfflineSearchRulesTest
           java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.DeliverySearchResultsTest
           java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.DeliverySearchStatusTest
+          java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.DeliveryCatalogCacheTest
       - uses: android-actions/setup-android@v3
         with:
           packages: ''

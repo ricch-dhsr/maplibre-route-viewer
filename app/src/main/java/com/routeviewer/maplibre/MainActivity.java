@@ -1090,6 +1090,9 @@ public class MainActivity extends Activity {
             loadMapStyle(map);
         });
         checkOfflineRegions();
+        // Load the optional address snapshot off the UI thread before the driver needs it.
+        DeliverySearchCache.get(this).request(prefs().getString("delivery_search_snapshot",null),
+            prefs().getBoolean("delivery_search_db_enabled",true),null);
     }
 
     private void loadMapStyle(MapLibreMap map) {
@@ -2049,6 +2052,7 @@ public class MainActivity extends Activity {
                 try{startActivityForResult(pick,PICK_SEARCH_DB);}catch(Exception e){editError(e);}
             }else{
                 prefs().edit().remove("delivery_search_snapshot").putBoolean("delivery_search_db_enabled",w==1).apply();
+                DeliverySearchCache.get(this).refresh(null,w==1);
                 locationMessage(w==1?"Default database used if readable":"OsmAnd-only address search enabled");
             }
         }).setNegativeButton("Close",null).show();
@@ -2440,6 +2444,7 @@ public class MainActivity extends Activity {
             if(result==RESULT_OK&&data!=null&&data.getData()!=null)try{
                 getContentResolver().takePersistableUriPermission(data.getData(),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 prefs().edit().putString("delivery_search_snapshot",data.getData().toString()).putBoolean("delivery_search_db_enabled",true).apply();
+                DeliverySearchCache.get(this).refresh(data.getData().toString(),true);
                 locationMessage("Optional SQLite snapshot selected");
             }catch(Exception e){editError(e);}
             return;

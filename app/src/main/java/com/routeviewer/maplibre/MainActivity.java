@@ -669,7 +669,7 @@ public class MainActivity extends Activity {
     }
 
     private void deliveryOptions(int index){
-        if(moveOriginal!=null)return;
+        if(moveOriginal!=null||draftOriginal!=null)return;
         JSONObject expected=deliveryRoute;if(expected==null)return;
         JSONObject s=expected.optJSONArray("stops").optJSONObject(index);if(s==null)return;
         String[] options={"Navigate","Edit address","Change marker location","Move delivery in list",s.optBoolean("deleted")?"Restore delivery":"Remove delivery","📍 Location View","View in OsmAnd","Tasker options"};
@@ -745,7 +745,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleMapLongPress(LatLng point){
-        if(moveOriginal!=null)return true;
+        if(moveOriginal!=null||searchPreview!=null)return true;
         if(relocatingRoute!=null){
             JSONObject expected=relocatingRoute;int index=relocatingIndex;relocatingRoute=null;relocatingIndex=-1;cancelDraft();
             if(expected==deliveryRoute)new android.app.AlertDialog.Builder(this).setMessage("Move marker to selected location?").setNegativeButton("Cancel",null).setPositiveButton("Move",(d,w)->modifyStop(expected,index,"location",null,point,0)).show();
@@ -766,23 +766,40 @@ public class MainActivity extends Activity {
     }
 
     private void selectDelivery(int index,boolean longPress){
-        if(moveOriginal!=null)return;
+        if(moveOriginal!=null||searchPreview!=null||draftOriginal!=null)return;
         try{
             JSONArray stops=deliveryRoute.getJSONArray("stops");JSONObject s=stops.getJSONObject(index);
             android.content.Intent intent=new android.content.Intent("com.routeviewer.maplibre."+(longPress?"LIST_LONG_PRESS":"LIST_TAP"));
             intent.setPackage("net.dinglisch.android.taskerm");
             intent.putExtra("address",s.getString("address"));intent.putExtra("lat",String.valueOf(s.getDouble("lat")));intent.putExtra("lon",String.valueOf(s.getDouble("lon")));
-            intent.putExtra("index",String.valueOf(index+1));intent.putExtra("route",deliveryRoute.getString("route"));intent.putExtra("date",deliveryRoute.optString("date",""));intent.putExtra("total",String.valueOf(stops.length()));
+            int ticketIndex=index+1,ticketTotal=stops.length();
+            boolean nativeNav=!longPress&&prefs().getBoolean("native_nav",true);
+            if(deliveryRoute.optBoolean("delivery_search_ticket_map")){
+                JSONArray original=deliveryRoute.optJSONArray("office_stops");ticketTotal=original==null?0:original.length();
+                ticketIndex=original!=null&&stops.toString().equals(original.toString())?index+1:searchTicketIndex(s,original);
+                if(!nativeNav&&ticketIndex<=0){
+                    if(longPress){locationMessage("No matching original ticket for this delivery");return;}
+                    nativeNav=true;locationMessage("No original ticket — using direct navigation");
+                }
+            }
+            intent.putExtra("index",String.valueOf(ticketIndex));intent.putExtra("route",deliveryRoute.getString("route"));intent.putExtra("date",deliveryRoute.optString("date",""));intent.putExtra("total",String.valueOf(ticketTotal));
             if(!longPress){
                 nextStop=skipDeleted(stops,index+1);int y=deliveryRows.getChildAt(index*2).getTop();
                 prefs().edit().putInt("next_"+deliveryKey,nextStop).putInt("scroll_"+deliveryKey,y).apply();
                 for(int i=0;i<stops.length();i++)((LinearLayout)deliveryRows.getChildAt(i*2)).getChildAt(1).setBackgroundColor(stops.optJSONObject(i).optBoolean("deleted")?0xFFFCE1E1:i==nextStop?0xFF8DDC91:Color.WHITE);
                 deliveryScroll.scrollTo(0,y);
             }
-            if(longPress||!prefs().getBoolean("native_nav",true)){clearOsmLocation();sendBroadcast(intent);}else launchDestination(s);logDebug("LIST "+(longPress?"long":"tap")+" "+(index+1));
+            if(!nativeNav){clearOsmLocation();sendBroadcast(intent);}else launchDestination(s);logDebug("LIST "+(longPress?"long":"tap")+" "+(index+1));
         }catch(Exception e){logDebug("LIST error "+e);Toast.makeText(this,"Selection failed: "+e.getMessage(),Toast.LENGTH_LONG).show();}
     }
 
+    private int searchTicketIndex(JSONObject stop,JSONArray original){
+        if(stop.optBoolean("added")||original==null)return -1;
+        int index=stop.optInt("delivery_search_ticket_index",-1);if(index>=1&&index<=original.length())return index;
+        int found=-1;
+        for(int i=0;i<original.length();i++){JSONObject o=original.optJSONObject(i);if(o!=null&&stop.optString("address").equals(o.optString("address"))&&stop.optDouble("lat")==o.optDouble("lat")&&stop.optDouble("lon")==o.optDouble("lon")){if(found>0)return -1;found=i+1;}}
+        return found;
+    }
     private TextView status, offlineStatus, mileage;
     private Button compass;
     private boolean rotationUnlocked=false;
@@ -809,6 +826,10 @@ public class MainActivity extends Activity {
     private Style readyStyle;
     private boolean demoRouteShown;
     private static final int IMPORT_ROUTE = 1401;
+    private static final int PICK_SEARCH_DB = 1402;
+    private DeliverySearchDialog deliverySearch;
+    private LinearLayout searchPreview;
+    private boolean searchDraft;
     private String pendingSlot;
     private LinearLayout controls, maintenance;
     private Button menuButton;
@@ -1002,6 +1023,7 @@ public class MainActivity extends Activity {
         gpsSwitch.setOnCheckedChangeListener((button,checked)->applyTruckGpsSetting(checked));
         Button zoomSettings=new Button(this);zoomSettings.setText("Truck zoom settings");maintenance.addView(zoomSettings,1);zoomSettings.setOnClickListener(v->showTruckZoomSettings());
         Button display=new Button(this);display.setText("Display settings");maintenance.addView(display);display.setOnClickListener(v->showMarkerSettings());
+        Button searchSettings=new Button(this);searchSettings.setText("Address search database");maintenance.addView(searchSettings);searchSettings.setOnClickListener(v->addressSearchSettings());
         Button appearance=new Button(this);appearance.setText("Map Appearance");maintenance.addView(appearance);appearance.setOnClickListener(v->showMapAppearance());
         Button settings=new Button(this); settings.setText("Settings");styleMenuButton(settings);
         settings.setOnClickListener(v -> {slots.setVisibility(android.view.View.GONE);settings.setVisibility(android.view.View.GONE);maintenance.setVisibility(android.view.View.VISIBLE);}); controls.addView(settings);
@@ -1028,7 +1050,7 @@ public class MainActivity extends Activity {
         Button fit=new Button(this); fit.setText("Fit Route");
         fit.setOnClickListener(v -> {setFollowTruck(false);if(readyMap!=null && routeBounds!=null) try {lockNorth();fitVisibleRoute();} catch(Exception e){logDebug("Fit error "+e);}});
         floating.addView(fit);
-        Button paste=new Button(this);paste.setText("Paste Location");floating.addView(paste);paste.setOnClickListener(v->pasteLocation());
+        Button paste=new Button(this);paste.setText("Add Delivery");floating.addView(paste);paste.setOnClickListener(v->openDeliverySearch(""));
         truckButton=new Button(this);truckButton.setText("GPS / Truck");truckButton.setOnClickListener(v->setFollowTruck(!followTruck));floating.addView(truckButton);
         Button osmButton=new Button(this);osmButton.setText("OsmAnd");osmButton.setTextColor(Color.WHITE);osmButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF245C91));osmButton.setTextSize(17);osmButton.setMinHeight(dp(56));osmButton.setMinWidth(dp(112));osmButton.setOnClickListener(v->launchOsmAnd());
         LinearLayout.LayoutParams osmParams=new LinearLayout.LayoutParams(-2,dp(60));osmParams.leftMargin=dp(24);floating.addView(osmButton,osmParams);
@@ -1938,7 +1960,8 @@ public class MainActivity extends Activity {
         return Math.hypot((stop.getDouble("lon")-point.getLongitude())*Math.cos(Math.toRadians(point.getLatitude())),stop.getDouble("lat")-point.getLatitude())*111195;
     }
     private void cancelDraft(){
-        clearDraftMarker();draftPoint=null;draftOriginal=null;
+        clearDraftMarker();draftPoint=null;draftOriginal=null;searchDraft=false;
+        if(searchPreview!=null){rootFrame.removeView(searchPreview);searchPreview=null;}
         if(draftResume!=null){rootFrame.removeView(draftResume);draftResume=null;}
     }
     private String nearbyStreet(List<Feature> roads, Point point, double limit){
@@ -2010,6 +2033,99 @@ public class MainActivity extends Activity {
         if(pendingSharedLocation==null||readyStyle==null)return;
         String value=pendingSharedLocation;pendingSharedLocation=null;
         mapView.post(()->parseSharedLocation(value));
+    }
+    private boolean availableForAdd(){
+        if(deliveryRoute==null||pendingSlot==null||readyStyle==null||readyMap==null){locationMessage("Open a route first");return false;}
+        if(moveOriginal!=null||draftOriginal!=null||relocatingRoute!=null){locationMessage("Finish or cancel the current edit first");return false;}
+        return true;
+    }
+    private void addressSearchSettings(){
+        String selected=prefs().getString("delivery_search_snapshot",null);
+        boolean enabled=prefs().getBoolean("delivery_search_db_enabled",true);
+        String current=!enabled?"OsmAnd only":selected==null?"Use default production database when available":"Use selected SQLite snapshot";
+        new android.app.AlertDialog.Builder(this).setTitle("Address search database — "+current).setItems(new String[]{"Select SQLite snapshot","Use default file","OsmAnd only"},(d,w)->{
+            if(w==0){
+                android.content.Intent pick=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(android.content.Intent.CATEGORY_OPENABLE).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION|android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try{startActivityForResult(pick,PICK_SEARCH_DB);}catch(Exception e){editError(e);}
+            }else{
+                prefs().edit().remove("delivery_search_snapshot").putBoolean("delivery_search_db_enabled",w==1).apply();
+                locationMessage(w==1?"Default database used if readable":"OsmAnd-only address search enabled");
+            }
+        }).setNegativeButton("Close",null).show();
+    }
+    private void openDeliverySearch(String initial){
+        if(!availableForAdd())return;
+        final JSONObject expected=deliveryRoute;
+        final LatLng origin;
+        if(freshTruckFix()&&OfflineSearchRules.valid(truckFix.getLatitude(),truckFix.getLongitude()))origin=new LatLng(truckFix.getLatitude(),truckFix.getLongitude());
+        else{
+            JSONArray stops=expected.optJSONArray("stops");
+            JSONObject fallback=stops.optJSONObject(Math.min(Math.max(0,nextStop),stops.length()-1));
+            origin=new LatLng(fallback.optDouble("lat"),fallback.optDouble("lon"));
+        }
+        deliverySearch=new DeliverySearchDialog(this,origin.getLatitude(),origin.getLongitude(),new DeliverySearchDialog.Actions(){
+            public void selected(DeliverySearchResults.Hit hit,String query){if(expected!=deliveryRoute){locationMessage("Route changed; search again");return;}showSearchActions(hit,query,expected);}
+            public void paste(){if(expected==deliveryRoute)pasteLocation();else locationMessage("Route changed; search again");}
+        });
+        deliverySearch.show(initial,prefs().getString("delivery_search_snapshot",null),prefs().getBoolean("delivery_search_db_enabled",true));
+    }
+    private JSONObject candidateStop(DeliverySearchResults.Hit hit)throws Exception{
+        return new JSONObject().put("address",hit.address).put("lat",roundSearchCoordinate(hit.lat)).put("lon",roundSearchCoordinate(hit.lon));
+    }
+    private static double roundSearchCoordinate(double value){return Math.round(value*100000d)/100000d;}
+    private void showSearchActions(DeliverySearchResults.Hit hit,String query,JSONObject expected){
+        if(expected!=deliveryRoute||!availableForAdd())return;
+        String[] options=hit.streetOnly?new String[]{"View on map","View in OsmAnd","Location View"}:new String[]{"Add to route","Navigate now","View on map","View in OsmAnd","Location View"};
+        new android.app.AlertDialog.Builder(this).setTitle(hit.address).setItems(options,(d,w)->{
+            if(expected!=deliveryRoute){locationMessage("Route changed; search again");return;}
+            try{
+                String action=options[w];
+                if(action.equals("View on map"))previewSearchResult(hit,query,expected);
+                else if(action.equals("Add to route"))confirmSearchDraft(hit,expected);
+                else if(action.equals("Navigate now"))launchDestination(candidateStop(hit));
+                else if(action.equals("View in OsmAnd"))viewInOsmAnd(candidateStop(hit));
+                else if(action.equals("Location View"))LocationViewService.open(this,hit.lat,hit.lon);
+            }catch(Exception e){editError(e);}
+        }).setNegativeButton("Back to search",(d,w)->openDeliverySearch(query)).setOnCancelListener(d->openDeliverySearch(query)).show();
+    }
+    private void confirmSearchDraft(DeliverySearchResults.Hit hit,JSONObject expected){
+        if(hit.streetOnly||expected!=deliveryRoute||!availableForAdd())return;
+        try{
+            LatLng point=new LatLng(roundSearchCoordinate(hit.lat),roundSearchCoordinate(hit.lon));
+            JSONArray stops=expected.getJSONArray("stops");
+            if(stops.length()>=150){locationMessage("Route has reached its delivery limit");return;}
+            for(int i=0;i<stops.length();i++){
+                JSONObject stop=stops.getJSONObject(i);
+                if(!stop.optBoolean("deleted")&&locationDistance(stop,point)<=10){
+                    new android.app.AlertDialog.Builder(this).setTitle("Possible duplicate delivery").setMessage("Stop "+(i+1)+": "+stop.optString("address")+"\nAdd another delivery here?").setNegativeButton("Cancel",null).setPositiveButton("Add anyway",(d,w)->{if(expected==deliveryRoute&&availableForAdd())startSearchDraft(point,hit.address);}).show();return;
+                }
+            }
+            startSearchDraft(point,hit.address);
+        }catch(Exception e){editError(e);}
+    }
+    private void centerSearchPoint(LatLng point){
+        setFollowTruck(false);
+        readyMap.moveCamera(org.maplibre.android.camera.CameraUpdateFactory.newCameraPosition(new org.maplibre.android.camera.CameraPosition.Builder(readyMap.getCameraPosition()).target(point).zoom(17).padding(new double[]{0,0,mapPanelInset(),0}).build()));
+    }
+    private void startSearchDraft(LatLng point,String address){
+        centerSearchPoint(point);
+        searchDraft=true;
+        beginAddDelivery(point,address);
+    }
+    private void previewSearchResult(DeliverySearchResults.Hit hit,String query,JSONObject expected)throws Exception{
+        if(expected!=deliveryRoute||!availableForAdd())return;
+        LatLng point=new LatLng(roundSearchCoordinate(hit.lat),roundSearchCoordinate(hit.lon));
+        int recommended=Math.max(Math.min(nextStop,expected.getJSONArray("stops").length()),suggestedIndex(expected,point));
+        centerSearchPoint(point);
+        draftOriginal=expected;draftPoint=point;draftSlot=pendingSlot;draftAddress=hit.address;draftIndex=recommended;
+        drawDraftMarker(point);
+        searchPreview=new LinearLayout(this);searchPreview.setOrientation(LinearLayout.VERTICAL);searchPreview.setBackgroundColor(0xFFF4F5F6);searchPreview.setPadding(dp(8),dp(5),dp(8),dp(5));
+        TextView info=new TextView(this);info.setTextColor(Color.BLACK);info.setTextSize(17);info.setText(hit.address+"\n"+(hit.streetOnly?"Street only — exact house not confirmed":"Suggested position: "+(recommended==0?"Before first delivery":"After delivery "+recommended)));searchPreview.addView(info);
+        LinearLayout buttons=new LinearLayout(this);searchPreview.addView(buttons);
+        Button back=new Button(this);back.setText("Back to search");buttons.addView(back);back.setOnClickListener(v->{cancelDraft();openDeliverySearch(query);});
+        if(!hit.streetOnly){Button go=new Button(this);go.setText("Continue");buttons.addView(go);go.setOnClickListener(v->{cancelDraft();confirmSearchDraft(hit,expected);});}
+        Button cancel=new Button(this);cancel.setText("Cancel");buttons.addView(cancel);cancel.setOnClickListener(v->cancelDraft());
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT);lp.bottomMargin=dp(65);rootFrame.addView(searchPreview,lp);searchPreview.bringToFront();
     }
     private void pasteLocation(){
         ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
@@ -2101,14 +2217,18 @@ public class MainActivity extends Activity {
         if(deliveryRoute==null||readyStyle==null||pendingSlot==null)return;
         if(deliveryRoute.optJSONArray("stops").length()>=150)return;
         try{
-            if(draftOriginal!=deliveryRoute){cancelDraft();draftOriginal=deliveryRoute;draftSlot=pendingSlot;draftAddress=suppliedAddress==null?suggestDraftAddress(point):suppliedAddress;}
+            if(draftOriginal!=deliveryRoute){boolean fromSearch=searchDraft;cancelDraft();searchDraft=fromSearch;draftOriginal=deliveryRoute;draftSlot=pendingSlot;draftAddress=suppliedAddress==null?suggestDraftAddress(point):suppliedAddress;}
             draftPoint=point;draftIndex=suggestedIndex(draftOriginal,point);
-            clearDraftMarker();
-            readyStyle.addSource(new GeoJsonSource("draft-delivery-source",Feature.fromGeometry(Point.fromLngLat(point.getLongitude(),point.getLatitude()))));
-            org.maplibre.android.style.layers.CircleLayer marker=new org.maplibre.android.style.layers.CircleLayer("draft-delivery","draft-delivery-source");
-            marker.withProperties(PropertyFactory.circleColor(0xFFFF8800),PropertyFactory.circleRadius(12f),PropertyFactory.circleStrokeColor(Color.WHITE),PropertyFactory.circleStrokeWidth(2f));readyStyle.addLayer(marker);
+            if(searchDraft)draftIndex=Math.max(Math.min(nextStop,draftOriginal.getJSONArray("stops").length()),draftIndex);
+            drawDraftMarker(point);
             if(draftResume==null)openDraft();
         }catch(Exception e){Toast.makeText(this,e.toString(),Toast.LENGTH_LONG).show();}
+    }
+    private void drawDraftMarker(LatLng point){
+        clearDraftMarker();
+        readyStyle.addSource(new GeoJsonSource("draft-delivery-source",Feature.fromGeometry(Point.fromLngLat(point.getLongitude(),point.getLatitude()))));
+        org.maplibre.android.style.layers.CircleLayer marker=new org.maplibre.android.style.layers.CircleLayer("draft-delivery","draft-delivery-source");
+        marker.withProperties(PropertyFactory.circleColor(0xFFFF8800),PropertyFactory.circleRadius(12f),PropertyFactory.circleStrokeColor(Color.WHITE),PropertyFactory.circleStrokeWidth(2f));readyStyle.addLayer(marker);
     }
     private void openDraft(){
         if(draftOriginal==null||draftOriginal!=deliveryRoute){cancelDraft();return;}
@@ -2121,11 +2241,10 @@ public class MainActivity extends Activity {
         Spinner position=new Spinner(this);List<String> choices=new ArrayList<>();choices.add("0 — Before first delivery");
         for(int i=0;i<stops.length();i++)choices.add((i+1)+" — "+stops.optJSONObject(i).optString("address"));
         position.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,choices));position.setSelection(draftIndex);form.addView(position);
-        Button noAddress=new Button(this);noAddress.setText("Do Not Use Address");form.addView(noAddress);
-        noAddress.setOnClickListener(v->saveDraft("Added",position.getSelectedItemPosition()));
-        draftDialog=new android.app.AlertDialog.Builder(this).setTitle("Add delivery to "+draftSlot).setView(form).setNegativeButton("Cancel",(d,w)->cancelDraft()).setNeutralButton("Minimize",(d,w)->{
+        Button noAddress=new Button(this);noAddress.setText("Do Not Use Address");if(!searchDraft){form.addView(noAddress);noAddress.setOnClickListener(v->saveDraft("Added",position.getSelectedItemPosition()));}
+        draftDialog=new android.app.AlertDialog.Builder(this).setTitle("Add delivery to "+draftSlot).setView(form).setNegativeButton("Cancel",(d,w)->cancelDraft()).setNeutralButton("View on map",(d,w)->{
             draftAddress=address.getText().toString();draftIndex=position.getSelectedItemPosition();
-            draftResume=new Button(this);draftResume.setText("New delivery • reopen");draftResume.setTextColor(0xFFE88A19);
+            draftResume=new Button(this);draftResume.setText("New delivery • review / confirm");draftResume.setTextColor(0xFFE88A19);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT);lp.bottomMargin=dp(65);rootFrame.addView(draftResume,lp);draftResume.setOnClickListener(v->openDraft());
         }).setPositiveButton("Save",null).create();
         draftDialog.setOnCancelListener(d->cancelDraft());draftDialog.show();
@@ -2135,7 +2254,13 @@ public class MainActivity extends Activity {
         });
     }
     private void saveDraft(String name,int index){
-        try{insertDelivery(draftSlot,draftOriginal,draftPoint,name,index);draftDialog.dismiss();cancelDraft();}
+        if(searchDraft&&index<nextStop){
+            new android.app.AlertDialog.Builder(this).setTitle("Insert before next delivery?").setMessage("This position is in the completed portion of the route. The next delivery will remain unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Insert here",(d,w)->commitDraft(name,index)).show();return;
+        }
+        commitDraft(name,index);
+    }
+    private void commitDraft(String name,int index){
+        try{if(draftOriginal==null||draftOriginal!=deliveryRoute)throw new Exception("Route changed; search again");insertDelivery(draftSlot,draftOriginal,draftPoint,name,index);draftDialog.dismiss();cancelDraft();}
         catch(Exception e){Toast.makeText(this,"Cannot add delivery: "+e.getMessage(),Toast.LENGTH_LONG).show();}
     }
     private JSONObject draftLeg(JSONObject a,JSONObject b)throws Exception{
@@ -2143,11 +2268,31 @@ public class MainActivity extends Activity {
         return new JSONObject().put("unrouted",true).put("points",pts).put("summary",new JSONObject().put("lengthInMeters",0));
     }
     private void insertDelivery(String slot,JSONObject original,LatLng point,String address,int index)throws Exception{
+        JSONObject route;JSONArray stops;
+        synchronized(RouteInstaller.class){
         android.util.AtomicFile file=RouteInstaller.file(this,slot);
-        JSONObject route=RouteInstaller.validate(new String(file.readFully(),StandardCharsets.UTF_8));
+        route=RouteInstaller.validate(new String(file.readFully(),StandardCharsets.UTF_8));
         if(!route.toString().equals(original.toString()))throw new Exception("Route changed; select location again");
         rememberEdit(route);
-        JSONArray old=route.getJSONArray("stops"),stops=new JSONArray(),legs=new JSONArray();
+        JSONArray old=route.getJSONArray("stops"),legs=new JSONArray();stops=new JSONArray();
+        if(index<0||index>old.length())throw new Exception("Invalid insertion position");
+        if(!route.optBoolean("delivery_search_ticket_map")){
+            JSONArray office=route.getJSONArray("office_stops");
+            boolean pristine=route.optJSONArray("edit_history").length()==1&&office.length()==old.length();
+            for(int i=0;i<old.length();i++){
+                JSONObject stop=old.getJSONObject(i);if(stop.optBoolean("added"))continue;
+                if(pristine){stop.put("delivery_search_ticket_index",i+1);continue;}
+                int matched=-1;
+                for(int j=0;j<office.length();j++){
+                    JSONObject o=office.getJSONObject(j);
+                    if(stop.optString("address").equals(o.optString("address"))&&stop.optDouble("lat")==o.optDouble("lat")&&stop.optDouble("lon")==o.optDouble("lon")){
+                        if(matched>=0){matched=-2;break;}matched=j;
+                    }
+                }
+                if(matched>=0)stop.put("delivery_search_ticket_index",matched+1);
+            }
+            route.put("delivery_search_ticket_map",true);
+        }
         JSONArray preserved=originalLegs(route);
         for(int i=0;i<preserved.length();i++)if(preserved.getJSONObject(i).optBoolean("unrouted"))throw new Exception("Reinstall original office route before adding stops");
         route.put("original_legs",preserved);
@@ -2160,6 +2305,7 @@ public class MainActivity extends Activity {
         String raw=route.toString();RouteInstaller.validate(raw);
         java.io.FileOutputStream out=file.startWrite();
         try{out.write(raw.getBytes(StandardCharsets.UTF_8));file.finishWrite(out);}catch(Exception e){file.failWrite(out);throw e;}
+        }
         int next=nextStop+(index<nextStop?1:0);
         String key=slot+"_"+route.optString("date","")+"_"+Integer.toHexString(stops.toString().hashCode());
         prefs().edit().putInt("next_"+key,next).putInt("scroll_"+key,deliveryScroll.getScrollY()).apply();
@@ -2184,6 +2330,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSavedRoute(String slot) {
+        if(searchPreview!=null)cancelDraft();
         setFollowTruck(false);
         if(moveOriginal!=null)clearMove();
         try {
@@ -2289,6 +2436,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,android.content.Intent data){
         super.onActivityResult(request,result,data);
+        if(request==PICK_SEARCH_DB){
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)try{
+                getContentResolver().takePersistableUriPermission(data.getData(),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                prefs().edit().putString("delivery_search_snapshot",data.getData().toString()).putBoolean("delivery_search_db_enabled",true).apply();
+                locationMessage("Optional SQLite snapshot selected");
+            }catch(Exception e){editError(e);}
+            return;
+        }
         if(request!=IMPORT_ROUTE || result!=RESULT_OK || data==null || data.getData()==null) return;
         try(InputStream in=getContentResolver().openInputStream(data.getData());
             ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -2524,7 +2679,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override public void onBackPressed(){if(moveOriginal!=null){finishMove(false);return;}moveTaskToBack(true);}
+    @Override public void onBackPressed(){if(searchPreview!=null){cancelDraft();return;}if(moveOriginal!=null){finishMove(false);return;}moveTaskToBack(true);}
     @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         String event = "CONFIG keyboard=" + newConfig.keyboard + " keyboardHidden=" + newConfig.keyboardHidden + " hardKeyboardHidden=" + newConfig.hardKeyboardHidden;
@@ -2576,7 +2731,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); clearOsmLocation(); hideFloating(); mapView.onResume(); refreshSlotLabels(); gpsForeground=true;if(truckGpsEnabled()){startTruckGps(!prefs().getBoolean("gps_asked",false));prefs().edit().putBoolean("gps_asked",true).apply();gpsHandler.removeCallbacks(gpsExpiry);gpsHandler.post(gpsExpiry);}else renderTruck(); handleExternalNavigation(); processSharedLocation(); }
     @Override protected void onPause() { stopTruckGps();saveView();if(deliveryRoute!=null&&!panelCollapsed)prefs().edit().putInt("scroll_"+deliveryKey,deliveryScroll.getScrollY()).apply(); mapView.onPause(); super.onPause(); showFloating(); }
     @Override protected void onStop() { mapView.onStop(); super.onStop(); }
-    @Override protected void onDestroy() { android.util.Log.i("RouteLifecycle", "ACTIVITY_DESTROY finishing=" + isFinishing() + " changingConfigurations=" + isChangingConfigurations()); stopTruckGps();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { android.util.Log.i("RouteLifecycle", "ACTIVITY_DESTROY finishing=" + isFinishing() + " changingConfigurations=" + isChangingConfigurations()); stopTruckGps();if(deliverySearch!=null)deliverySearch.close();clearMove(); hideFloating(); navHandler.removeCallbacksAndMessages(null); retryHandler.removeCallbacksAndMessages(null); if(downloading && offlineRegion!=null){activeRegionIndex=-1;offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE);} unregisterReceiver(routeChanged); mapView.onDestroy(); super.onDestroy(); }
     @Override public void onLowMemory() { super.onLowMemory(); mapView.onLowMemory(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state); mapView.onSaveInstanceState(state);

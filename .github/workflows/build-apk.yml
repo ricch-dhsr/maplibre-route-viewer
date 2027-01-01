@@ -24,6 +24,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nav-test-classes"
           javac -d "$RUNNER_TEMP/nav-test-classes" app/src/main/java/com/routeviewer/maplibre/NavigationHandoff.java tests/navigation/NavigationHandoffTest.java
           java -cp "$RUNNER_TEMP/nav-test-classes" com.routeviewer.maplibre.NavigationHandoffTest
+      - name: Test offline delivery search
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/search-test-classes"
+          javac -d "$RUNNER_TEMP/search-test-classes" app/src/main/java/com/routeviewer/maplibre/OfflineSearchRules.java app/src/main/java/com/routeviewer/maplibre/DeliverySearchResults.java tests/search/*.java
+          java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.OfflineSearchRulesTest
+          java -cp "$RUNNER_TEMP/search-test-classes" com.routeviewer.maplibre.DeliverySearchResultsTest
       - uses: android-actions/setup-android@v3
         with:
           packages: ''

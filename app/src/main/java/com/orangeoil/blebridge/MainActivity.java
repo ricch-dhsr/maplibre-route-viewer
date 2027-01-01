@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
         super.onCreate(saved);localToken();
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(20),dp(20),dp(20));scroll.addView(root);setContentView(scroll);
-        root.addView(text("BLE Route Bridge",28,INK,true));root.addView(text("v0.2.0  •  Independent navigation pilot",14,MUTED,false));
+        root.addView(text("BLE Route Bridge",28,INK,true));root.addView(text("v0.2.1  •  Receiver startup and recovery",14,MUTED,false));
         gap(root,12);capability=text("Checking Bluetooth…",15,INK,false);root.addView(capability);
         button(root,"Grant Bluetooth / notification permissions",()->permissions());gap(root,8);
         root.addView(text("Pairing key",18,INK,true));
@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
             }catch(Exception e){toast("Enter address¥latitude,longitude");}
         });
         button(root,"Cancel pending destination (keep sender armed)",()->{if(isSender())command(BleService.CANCEL,null);else toast("Sender not armed");});
-        button(root,"Stop bridge",()->stopService(new Intent(this,BleService.class)));
+        button(root,"Stop bridge",()->{prefs().edit().putBoolean("receiver_wanted",false).commit();stopService(new Intent(this,BleService.class));});
         gap(root,12);root.addView(text("Current status",18,INK,true));
         status=text("",16,GREEN,true);status.setPadding(0,dp(6),0,dp(6));root.addView(status);
         root.addView(text("Pilot log (latest first)",18,INK,true));
@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
             try{getPackageManager().getReceiverInfo(new ComponentName("com.routeviewer.maplibre","com.routeviewer.maplibre.ExternalNavigationReceiver"),0);}
             catch(Exception e){toast("Oil Route navigation receiver not installed on this device");return;}
         }
+        prefs().edit().putString("role",role).putBoolean("receiver_wanted","receive".equals(role)).commit();
         try{startForegroundService(new Intent(this,BleService.class).putExtra("mode",role).putExtra("coded",coded.isChecked()));}catch(Exception e){toast("Could not start bridge: "+e.getClass().getSimpleName());}
     }
     private void update(){

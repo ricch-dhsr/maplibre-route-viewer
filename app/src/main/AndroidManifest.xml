@@ -15,6 +15,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".EnsureReceiverActivity" android:exported="true" android:excludeFromRecents="true" android:theme="@style/EnsureTheme" android:noHistory="true" />
         <service android:name=".BleService" android:exported="false" android:foregroundServiceType="connectedDevice" />
     </application>
 </manifest>

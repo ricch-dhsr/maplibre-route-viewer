@@ -22,7 +22,17 @@ public class BleService extends Service {
     private byte[] pairingKey;
     private String localToken;
     private Protocol.Request request;
-    private boolean commandRegistered;
+    private boolean commandRegistered, radioMonitorRegistered;
+    private boolean receiverStarting, receiverReady, receiverEverReady;
+    private long receiverEpoch;
+    private AdvertiseCallback legacyCallback;
+    private AdvertisingSetCallback extendedCallback;
+    private final Set<String> liveClients=new HashSet<>();
+    private final ArrayList<EnsureWaiter> ensureWaiters=new ArrayList<>();
+    private static class EnsureWaiter {
+        final String id,success;
+        EnsureWaiter(String i,String s){id=i;success=s;}
+    }
     private static final String CHANNEL="ble_bridge", LOG="ble-bridge.log";
     private static final Object LOG_LOCK=new Object();
     private final Handler h=new Handler(Looper.getMainLooper());
@@ -85,43 +95,194 @@ public class BleService extends Service {
                 .setContentIntent(open).addAction(new Notification.Action.Builder(null,"Stop",stop).build()).build();
     }
     private void notifyStatus(){try{getSystemService(NotificationManager.class).notify(101,notification());}catch(Exception ignored){}}
+    private android.content.SharedPreferences prefs(){return getSharedPreferences(PREF,MODE_PRIVATE);}
+    private void addEnsure(String id,String success){
+        if(ensureWaiters.size()>=16){
+            EnsureWaiter old=ensureWaiters.remove(0);
+            EnsureReceiverActivity.reply(this,old.id,"ERROR","Too many pending receiver checks");
+        }
+        EnsureWaiter waiter=new EnsureWaiter(id,success);
+        ensureWaiters.add(waiter);
+        h.postDelayed(()->{
+            if(ensureWaiters.remove(waiter)){
+                record("Receiver check: ERROR — health check timed out");
+                EnsureReceiverActivity.reply(this,waiter.id,"ERROR","Receiver health check timed out; see Bridge log");
+            }
+        },15000L);
+    }
+    private void answerEnsures(String error,String detail){
+        for(EnsureWaiter w:ensureWaiters){
+            String code=error==null?w.success:error;
+            record("Receiver check: "+code+" — "+detail);
+            EnsureReceiverActivity.reply(this,w.id,code,detail);
+        }
+        ensureWaiters.clear();
+    }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
-        if(intent==null){stopSelf();return START_NOT_STICKY;}
-        if("STOP".equals(intent.getAction())){say("Stopped by user");stopSelf();return START_NOT_STICKY;}
-        if(active)return START_NOT_STICKY;
-        String mode=intent.getStringExtra("mode");
+        if(intent!=null&&"STOP".equals(intent.getAction())){
+            prefs().edit().putBoolean("receiver_wanted",false).commit();
+            answerEnsures("ERROR","Receiver stopped by user");
+            say("Stopped by user");stopSelf();return START_NOT_STICKY;
+        }
+        boolean restored=intent==null;
+        boolean ensure=!restored&&intent.getBooleanExtra("ensure",false);
+        String id=ensure?intent.getStringExtra("request_id"):"";
+        String mode=restored?(prefs().getBoolean("receiver_wanted",false)?"receive":""):intent.getStringExtra("mode");
+        if(active){
+            if(ensure){
+                if(!receiver)EnsureReceiverActivity.reply(this,id,"ERROR","Bridge is armed as sender, not tablet receiver");
+                else{
+                    ReceiverPolicy.Decision decision=receiverDecision();
+                    if(decision==ReceiverPolicy.Decision.HEALTHY){
+                        record("Receiver check: ALREADY_RUNNING — advertising confirmed, no restart");
+                        EnsureReceiverActivity.reply(this,id,"ALREADY_RUNNING","Receiver advertising confirmed; unchanged");
+                    }else{
+                        addEnsure(id,receiverStarting&&!receiverEverReady?"STARTED":"RECOVERED");
+                        reconcileReceiver("Tasker health check");
+                    }
+                }
+            }
+            return receiver?START_STICKY:START_NOT_STICKY;
+        }
         if(!"receive".equals(mode)&&!"send".equals(mode)){stopSelf();return START_NOT_STICKY;}
-        receiver="receive".equals(mode);coded=intent.getBooleanExtra("coded",false);
+        receiver="receive".equals(mode);coded=restored?prefs().getBoolean("coded",true):intent.getBooleanExtra("coded",false);
         currentMode=mode;
         active=true;running=true;status="Starting "+(receiver?"receiver":"sender")+"…";
+        if(ensure)addEnsure(id,"STARTED");
         NotificationChannel channel=new NotificationChannel(CHANNEL,"Bluetooth route bridge",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
         try{
             startForeground(101,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-            pairingKey=Protocol.decodeKey(getSharedPreferences(PREF,MODE_PRIVATE).getString("pair",""));
-            localToken=getSharedPreferences(PREF,MODE_PRIVATE).getString("local","");
+            pairingKey=Protocol.decodeKey(prefs().getString("pair",""));
+            localToken=prefs().getString("local","");
             serviceUuid=Protocol.service(pairingKey);
             manager=getSystemService(BluetoothManager.class);adapter=manager==null?null:manager.getAdapter();
-            if(adapter==null||!adapter.isEnabled())throw new IllegalStateException("Bluetooth is not enabled");
+            if(adapter==null)throw new IllegalStateException("Bluetooth adapter unavailable");
+            prefs().edit().putString("role",mode).putBoolean("receiver_wanted",receiver).commit();
+            record("SESSION "+mode+" | "+Build.MANUFACTURER+" "+Build.MODEL+" | Android "+Build.VERSION.RELEASE+" | "+(coded?"Coded PHY":"standard 1M")+(restored?" | restored by Android":""));
+            if(receiver){
+                IntentFilter filter=new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+                if(Build.VERSION.SDK_INT>=33)registerReceiver(radioMonitor,filter,Context.RECEIVER_EXPORTED);
+                else registerReceiver(radioMonitor,filter);
+                radioMonitorRegistered=true;
+                reconcileReceiver(restored?"Android service recovery":"startup");
+                h.removeCallbacks(receiverHealthTick);h.postDelayed(receiverHealthTick,15000L);
+                return START_STICKY;
+            }
+            if(!adapter.isEnabled())throw new IllegalStateException("Bluetooth is not enabled");
             if(coded&&(!adapter.isLeCodedPhySupported()||!adapter.isLeExtendedAdvertisingSupported()))throw new IllegalStateException("Coded PHY / extended advertising unavailable");
-            record("SESSION "+mode+" | "+Build.MANUFACTURER+" "+Build.MODEL+" | Android "+Build.VERSION.RELEASE+" | "+(coded?"Coded PHY":"standard 1M"));
-            if(receiver)startReceiver();else armSender();
-        }catch(Exception e){fatal("Start failed: "+e.getMessage());}
+            armSender();
+        }catch(Exception e){
+            answerEnsures("ERROR","Startup failed: "+e.getClass().getSimpleName());
+            prefs().edit().putBoolean("receiver_wanted",false).commit();
+            fatal("Start failed: "+e.getMessage());
+        }
         return START_NOT_STICKY;
     }
     private void fatal(String message){say(message);stopSelf();}
-    private void startReceiver(){
-        advertiser=adapter.getBluetoothLeAdvertiser();
-        if(advertiser==null)throw new IllegalStateException("This device cannot advertise BLE");
-        server=manager.openGattServer(this,serverCallback);
-        if(server==null)throw new IllegalStateException("Unable to open GATT server");
-        BluetoothGattService s=new BluetoothGattService(serviceUuid,BluetoothGattService.SERVICE_TYPE_PRIMARY);
-        s.addCharacteristic(new BluetoothGattCharacteristic(Protocol.WRITE,BluetoothGattCharacteristic.PROPERTY_WRITE,BluetoothGattCharacteristic.PERMISSION_WRITE));
-        s.addCharacteristic(new BluetoothGattCharacteristic(Protocol.ACK,BluetoothGattCharacteristic.PROPERTY_READ,BluetoothGattCharacteristic.PERMISSION_READ));
-        if(!server.addService(s))throw new IllegalStateException("GATT service registration rejected");
-        h.postDelayed(()->{if(active&&status.startsWith("Starting"))fatal("Receiver startup timed out");},12000);
+    private boolean radioOn(){
+        try{return adapter!=null&&adapter.isEnabled();}catch(Exception e){return false;}
     }
-    private void advertise(){
+    private ReceiverPolicy.Decision receiverDecision(){
+        return ReceiverPolicy.decide(radioOn(),receiverStarting,receiverReady,server!=null&&advertiser!=null,!liveClients.isEmpty());
+    }
+    private final BroadcastReceiver radioMonitor=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(active&&receiver&&BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())){
+                // Re-read adapter state rather than trusting external broadcast extras.
+                reconcileReceiver("Bluetooth state changed");
+            }
+        }
+    };
+    private final Runnable receiverHealthTick=new Runnable(){
+        @Override public void run(){
+            if(active&&receiver){
+                reconcileReceiver("periodic receiver check");
+                h.postDelayed(this,15000L);
+            }
+        }
+    };
+    private boolean receiverCurrent(long epoch){return active&&receiver&&epoch==receiverEpoch;}
+    private void reconcileReceiver(String reason){
+        if(!active||!receiver)return;
+        switch(receiverDecision()){
+            case WAIT_BLUETOOTH:
+                if(receiverStarting||receiverReady||server!=null||advertiser!=null)releaseReceiver();
+                if(!status.startsWith("Bluetooth off"))say("Bluetooth off — receiver waiting for Bluetooth to return");
+                answerEnsures("ERROR","Bluetooth disabled or permission unavailable; waiting for radio");
+                break;
+            case HEALTHY: answerEnsures(null,"Receiver advertising confirmed");break;
+            case WAIT_START: case WAIT_CONNECTED: break;
+            case START: startReceiver(reason);break;
+        }
+    }
+    private void releaseReceiver(){
+        receiverEpoch++; receiverStarting=false;receiverReady=false;
+        BluetoothLeAdvertiser oldAdvertiser=advertiser;advertiser=null;
+        AdvertiseCallback oldLegacy=legacyCallback;legacyCallback=null;
+        AdvertisingSetCallback oldExtended=extendedCallback;extendedCallback=null;
+        BluetoothGattServer oldServer=server;server=null;
+        if(oldAdvertiser!=null){
+            try{if(oldExtended!=null)oldAdvertiser.stopAdvertisingSet(oldExtended);else if(oldLegacy!=null)oldAdvertiser.stopAdvertising(oldLegacy);}catch(Exception ignored){}
+        }
+        if(oldServer!=null)try{oldServer.close();}catch(Exception ignored){}
+        liveClients.clear();assemblies.clear();
+    }
+    private void receiverFailure(long epoch,String reason){
+        if(!receiverCurrent(epoch))return;
+        releaseReceiver();say("Receiver unavailable — "+reason+"; will retry");
+        answerEnsures("ERROR",reason+"; recovery will retry");
+    }
+    private void receiverReady(long epoch,String message){
+        if(!receiverCurrent(epoch)||receiverReady&&!receiverStarting)return;
+        receiverStarting=false;receiverReady=true;
+        boolean recovered=receiverEverReady;receiverEverReady=true;
+        say(message+(recovered?" (recovered)":""));
+        answerEnsures(null,"Receiver advertising confirmed");
+    }
+    private void startReceiver(String reason){
+        releaseReceiver();
+        long epoch=receiverEpoch;
+        receiverStarting=true;receiverReady=false;
+        say("Starting receiver — "+reason);
+        try{
+            if(coded&&(!adapter.isLeCodedPhySupported()||!adapter.isLeExtendedAdvertisingSupported()))throw new IllegalStateException("Coded PHY / extended advertising unavailable");
+            advertiser=adapter.getBluetoothLeAdvertiser();
+            if(advertiser==null)throw new IllegalStateException("BLE advertiser unavailable");
+            legacyCallback=new AdvertiseCallback(){
+                @Override public void onStartSuccess(AdvertiseSettings s){h.post(()->receiverReady(epoch,"Receiver ready — standard BLE, advertising"));}
+                @Override public void onStartFailure(int e){h.post(()->receiverFailure(epoch,"Advertising failed: "+e));}
+            };
+            extendedCallback=new AdvertisingSetCallback(){
+                @Override public void onAdvertisingSetStarted(AdvertisingSet set,int power,int result){h.post(()->{
+                    if(result==ADVERTISE_SUCCESS)receiverReady(epoch,"Receiver ready — Coded PHY advertising, tx "+power+" dBm");
+                    else receiverFailure(epoch,"Coded advertising failed: "+result);
+                });}
+                @Override public void onAdvertisingEnabled(AdvertisingSet set,boolean enabled,int result){h.post(()->{
+                    if(!receiverCurrent(epoch))return;
+                    if(enabled&&result==ADVERTISE_SUCCESS)receiverReady(epoch,"Receiver ready — Coded PHY advertising");
+                    else if(!enabled||result!=ADVERTISE_SUCCESS)advertisingLost(epoch,"Advertising disabled or failed");
+                });}
+                @Override public void onAdvertisingSetStopped(AdvertisingSet set){h.post(()->advertisingLost(epoch,"Advertising set stopped"));}
+            };
+            server=manager.openGattServer(this,serverCallback(epoch));
+            if(server==null)throw new IllegalStateException("Unable to open GATT server");
+            BluetoothGattService s=new BluetoothGattService(serviceUuid,BluetoothGattService.SERVICE_TYPE_PRIMARY);
+            s.addCharacteristic(new BluetoothGattCharacteristic(Protocol.WRITE,BluetoothGattCharacteristic.PROPERTY_WRITE,BluetoothGattCharacteristic.PERMISSION_WRITE));
+            s.addCharacteristic(new BluetoothGattCharacteristic(Protocol.ACK,BluetoothGattCharacteristic.PROPERTY_READ,BluetoothGattCharacteristic.PERMISSION_READ));
+            if(!server.addService(s))throw new IllegalStateException("GATT service registration rejected");
+            h.postDelayed(()->{if(receiverCurrent(epoch)&&receiverStarting)receiverFailure(epoch,"Receiver startup timed out");},12000);
+        }catch(Exception e){receiverFailure(epoch,e.getClass().getSimpleName()+": "+e.getMessage());}
+    }
+    private void advertisingLost(long epoch,String reason){
+        if(!receiverCurrent(epoch))return;
+        receiverReady=false;receiverStarting=false;
+        record(reason+" — receiver health lost");
+        if(liveClients.isEmpty())receiverFailure(epoch,reason);
+        else say("Advertising stopped — waiting for current transfer to disconnect");
+    }
+    private void advertise(long epoch){
+        if(!receiverCurrent(epoch))return;
         AdvertiseData data=new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(serviceUuid)).setIncludeDeviceName(false).build();
         if(coded){
             AdvertisingSetParameters p=new AdvertisingSetParameters.Builder().setLegacyMode(false).setConnectable(true).setScannable(false)
@@ -134,39 +295,31 @@ public class BleService extends Service {
             advertiser.startAdvertising(p,data,legacyCallback);
         }
     }
-    private final AdvertiseCallback legacyCallback=new AdvertiseCallback(){
-        @Override public void onStartSuccess(AdvertiseSettings s){h.post(()->{if(active)say("Receiver ready — standard BLE, advertising");});}
-        @Override public void onStartFailure(int e){h.post(()->{if(active)fatal("Advertising failed: "+e);});}
-    };
-    private final AdvertisingSetCallback extendedCallback=new AdvertisingSetCallback(){
-        @Override public void onAdvertisingSetStarted(AdvertisingSet set,int power,int result){h.post(()->{
-            if(!active)return;
-            if(result==ADVERTISE_SUCCESS)say("Receiver ready — Coded PHY advertising, tx "+power+" dBm");
-            else fatal("Coded advertising failed: "+result);
-        });}
-    };
-    private final BluetoothGattServerCallback serverCallback=new BluetoothGattServerCallback(){
+    private BluetoothGattServerCallback serverCallback(long epoch){return new BluetoothGattServerCallback(){
         @Override public void onServiceAdded(int result,BluetoothGattService s){h.post(()->{
-            if(!active)return;
-            if(result!=BluetoothGatt.GATT_SUCCESS){fatal("GATT registration failed: "+result);return;}
-            try{advertise();}catch(Exception e){fatal("Advertising failed: "+e.getMessage());}
+            if(!receiverCurrent(epoch))return;
+            if(result!=BluetoothGatt.GATT_SUCCESS){receiverFailure(epoch,"GATT registration failed: "+result);return;}
+            try{advertise(epoch);}catch(Exception e){receiverFailure(epoch,"Advertising failed: "+e.getClass().getSimpleName());}
         });}
         @Override public void onConnectionStateChange(BluetoothDevice device,int result,int state){h.post(()->{
-            if(!active)return;
+            if(!receiverCurrent(epoch))return;
             if(state==BluetoothProfile.STATE_CONNECTED){
+                liveClients.add(device.getAddress());
                 record("Receiver: client connected (GATT "+result+")");
                 try{server.readPhy(device);}catch(Exception ignored){}
             }else if(state==BluetoothProfile.STATE_DISCONNECTED){
                 assemblies.remove(device.getAddress());
+                liveClients.remove(device.getAddress());
                 record("Receiver: client disconnected (GATT "+result+")");
+                if(!receiverReady&&!receiverStarting&&liveClients.isEmpty())reconcileReceiver("client disconnected");
             }
         });}
-        @Override public void onPhyRead(BluetoothDevice d,int tx,int rx,int result){h.post(()->{if(active)record("Receiver PHY read: tx="+phy(tx)+" rx="+phy(rx)+" status="+result);});}
-        @Override public void onPhyUpdate(BluetoothDevice d,int tx,int rx,int result){h.post(()->{if(active)record("Receiver PHY update: tx="+phy(tx)+" rx="+phy(rx)+" status="+result);});}
+        @Override public void onPhyRead(BluetoothDevice d,int tx,int rx,int result){h.post(()->{if(receiverCurrent(epoch))record("Receiver PHY read: tx="+phy(tx)+" rx="+phy(rx)+" status="+result);});}
+        @Override public void onPhyUpdate(BluetoothDevice d,int tx,int rx,int result){h.post(()->{if(receiverCurrent(epoch))record("Receiver PHY update: tx="+phy(tx)+" rx="+phy(rx)+" status="+result);});}
         @Override public void onCharacteristicWriteRequest(BluetoothDevice d,int request,BluetoothGattCharacteristic c,boolean prepared,boolean response,int offset,byte[] value){
             byte[] copy=value==null?null:value.clone();
             h.post(()->{
-                if(!active||server==null)return;
+                if(!receiverCurrent(epoch)||server==null)return;
                 int result=BluetoothGatt.GATT_FAILURE;
                 try{
                     if(c.getUuid().equals(Protocol.WRITE)&&!prepared&&offset==0&&Protocol.validFrame(copy)){
@@ -196,7 +349,7 @@ public class BleService extends Service {
             });
         }
         @Override public void onCharacteristicReadRequest(BluetoothDevice d,int request,int offset,BluetoothGattCharacteristic c){h.post(()->{
-            if(!active||server==null)return;
+            if(!receiverCurrent(epoch)||server==null)return;
             try{
                 Assembly a=assemblies.get(d.getAddress());
                 if(c.getUuid().equals(Protocol.ACK)&&offset==0&&a!=null&&a.ack!=null){
@@ -205,7 +358,7 @@ public class BleService extends Service {
                 }else server.sendResponse(d,request,BluetoothGatt.GATT_FAILURE,0,null);
             }catch(Exception e){record("ACK response error: "+e);}
         });}
-    };
+    };}
     private boolean handoff(Protocol.Decoded decoded){
         android.content.SharedPreferences prefs=getSharedPreferences("handoffs",MODE_PRIVATE);
         String k=decoded.id.toString();String existing=prefs.getString(k,null);
@@ -371,11 +524,9 @@ public class BleService extends Service {
         if(commandRegistered){try{unregisterReceiver(commands);}catch(Exception ignored){}commandRegistered=false;}
         closeGatt();
         stopScan();
-        if(advertiser!=null){
-            try{if(coded)advertiser.stopAdvertisingSet(extendedCallback);else advertiser.stopAdvertising(legacyCallback);}catch(Exception ignored){}
-        }
-        if(server!=null){try{server.close();}catch(Exception ignored){}server=null;}
-        assemblies.clear();
+        if(radioMonitorRegistered){try{unregisterReceiver(radioMonitor);}catch(Exception ignored){}radioMonitorRegistered=false;}
+        answerEnsures("ERROR","Bridge stopped before receiver check completed");
+        releaseReceiver();
         status="Stopped — "+status;
         record("Session ended · successes "+successes+" · failed attempts "+failedAttempts);
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();

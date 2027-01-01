@@ -1,7 +1,7 @@
-name: BLE Route Bridge APK
+name: BLE Route Bridge APK (persistent signing)
 on:
   push:
-    branches: [ble-route-bridge-v020]
+    branches: [ble-route-bridge-v021]
   workflow_dispatch:
 jobs:
   build:
@@ -12,18 +12,39 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - run: |
           mkdir -p /tmp/ble-test
-          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blebridge/Protocol.java tests/ProtocolTest.java
+          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blebridge/Protocol.java app/src/main/java/com/orangeoil/blebridge/ReceiverPolicy.java tests/ProtocolTest.java tests/ReceiverPolicyTest.java
           java -cp /tmp/ble-test com.orangeoil.blebridge.ProtocolTest
-      - run: gradle --no-daemon :app:assembleDebug
+          java -cp /tmp/ble-test com.orangeoil.blebridge.ReceiverPolicyTest
+      - name: Restore existing private signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "Signing secrets required for permanent update identity"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/routeviewer.p12"
+          chmod 600 "$RUNNER_TEMP/routeviewer.p12"
+      - name: Build signed release APK
+        env:
+          SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/routeviewer.p12
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
       - run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk BLE_Route_Bridge_0_2_0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk BLE_Route_Bridge_0_2_1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: BLE_Route_Bridge_0_2_0
-          path: BLE_Route_Bridge_0_2_0.apk
+          name: BLE_Route_Bridge_0_2_1
+          path: BLE_Route_Bridge_0_2_1.apk

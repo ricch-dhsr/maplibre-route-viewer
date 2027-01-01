@@ -6,9 +6,23 @@ android {
         applicationId 'com.orangeoil.blebridge'
         minSdk 31
         targetSdk 35
-        versionCode 1
-        versionName '0.2.0'
+        versionCode 2
+        versionName '0.2.1'
     }
+    signingConfigs {
+        persistent {
+            def keyPath = System.getenv('SIGNING_KEYSTORE_PATH')
+            def password = System.getenv('SIGNING_PASSWORD')
+            if (keyPath && password) {
+                storeFile file(keyPath)
+                storePassword password
+                keyAlias 'routeviewer'
+                keyPassword password
+                storeType 'pkcs12'
+            }
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.persistent } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

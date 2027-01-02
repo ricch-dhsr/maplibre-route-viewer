@@ -17,11 +17,13 @@ public final class DownloadNotificationListener extends NotificationListenerServ
     }
     @Override public void onListenerDisconnected() {
         NotificationJournal.connected = false;
+        if(AutoOpenProbe.armed()) AutoOpenProbe.setArmed(this,false);
         NotificationJournal.append(this,"Notification listener disconnected");
         super.onListenerDisconnected();
     }
     @Override public void onDestroy() {
         NotificationJournal.connected = false;
+        if(AutoOpenProbe.armed()) AutoOpenProbe.setArmed(this,false);
         super.onDestroy();
     }
 
@@ -67,8 +69,8 @@ public final class DownloadNotificationListener extends NotificationListenerServ
                         out.append("\n").append(field.getKey()).append(": ").append(NotificationFilter.limited(field.getValue()));
                 }
             }
-            // Inspect public metadata only. Do not send any PendingIntent, read underlying
-            // Intent extras or access any attachment. This version is observational.
+            // Inspect public metadata. Only the explicitly armed, narrowly filtered
+            // automatic-open experiment may send the original PendingIntent.
             appendIntent(out, "Content PendingIntent", n.contentIntent);
             out.append("\nAction count: ").append(n.actions == null ? 0 : n.actions.length);
             if (n.actions != null) for (int i=0; i<Math.min(n.actions.length,8); i++) {
@@ -76,6 +78,21 @@ public final class DownloadNotificationListener extends NotificationListenerServ
                 if (a != null) appendIntent(out,"Action " + (i+1) + " PendingIntent",a.actionIntent);
             }
             NotificationJournal.append(this,out.toString());
+            if (matched && AutoOpenProbe.armed()) {
+                PendingIntent pi=n.contentIntent;
+                String title=fields.get("Title") == null ? null : fields.get("Title").toString();
+                if (Build.VERSION.SDK_INT >= 31 && pi != null && AutoOpenRules.eligible(
+                        pkg,n.getChannelId(),title,sbn.isOngoing(),
+                        (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0,
+                        e != null && e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE,false),
+                        e == null ? -1 : e.getInt(Notification.EXTRA_PROGRESS,-1),
+                        e == null ? -1 : e.getInt(Notification.EXTRA_PROGRESS_MAX,-1),
+                        pi.getCreatorPackage(),pi.isActivity(),pi.isImmutable())) {
+                    AutoOpenProbe.consider(this,sbn.getKey(),title,pi);
+                } else {
+                    NotificationJournal.append(this,"AUTO OPEN NOT ELIGIBLE: exact completed-channel/title/intent checks did not all pass");
+                }
+            }
         } catch (RuntimeException ex) {
             NotificationJournal.append(this,"Diagnostic error for " + pkg + ": " + ex.getClass().getSimpleName());
         }

@@ -1,7 +1,7 @@
-name: Oil Route Import Test 0.2
+name: Oil Route Import Test 0.3
 on:
   push:
-    branches: [import-attachment-probe-v02]
+    branches: [import-attachment-probe-v03]
     paths:
       - 'import-probe/**'
       - '.github/workflows/import-test.yml'
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.ref == 'refs/heads/import-attachment-probe-v02'
+    if: github.ref == 'refs/heads/import-attachment-probe-v03'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +33,18 @@ jobs:
           java -cp test-classes com.orangeoil.importtest.ProbeTest fixtures
           javac -d test-classes app/src/main/java/com/orangeoil/importtest/NotificationFilter.java tests/NotificationFilterTest.java
           java -cp test-classes com.orangeoil.importtest.NotificationFilterTest
+          javac -d test-classes app/src/main/java/com/orangeoil/importtest/AutoOpenRules.java tests/AutoOpenRulesTest.java
+          java -cp test-classes com.orangeoil.importtest.AutoOpenRulesTest
       - name: Build and verify debug APK
         run: |
           cd import-probe
           gradle --no-daemon assembleDebug
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
           mkdir -p deliver
-          cp app/build/outputs/apk/debug/app-debug.apk deliver/Oil_Route_Import_Test_v0_2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk deliver/Oil_Route_Import_Test_v0_3.apk
           cp fixtures/Sample_Route.oilroute fixtures/Sample_Database.oildb fixtures/Sample_Route.zip README.txt deliver/
       - uses: actions/upload-artifact@v4
         with:
-          name: Oil_Route_Import_Test_v0_2
+          name: Oil_Route_Import_Test_v0_3
           path: import-probe/deliver/
           if-no-files-found: error

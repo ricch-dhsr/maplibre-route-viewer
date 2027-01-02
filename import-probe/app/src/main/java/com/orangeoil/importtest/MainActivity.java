@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
         int p = dp(16); root.setPadding(p,p,p,p);
         root.setBackgroundColor(Color.rgb(246,248,250));
         TextView title = new TextView(this);
-        title.setText("Oil Route Import Test 0.2"); title.setTextSize(25);
+        title.setText("Oil Route Import Test 0.3"); title.setTextSize(25);
         title.setTextColor(Color.rgb(24,43,62)); root.addView(title);
         status = new TextView(this); status.setTextSize(18); status.setPadding(0,p,0,p); root.addView(status);
         pick = new Button(this); pick.setText("Choose test file");
@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
             StringBuilder info = new StringBuilder("Action: ").append(action)
                 .append("\nIntent MIME: ").append(intentType).append("\n");
             boolean ok = false;
+            String autoAttempt = null;
             File staging = null;
             try {
                 if (uri == null) throw new IOException("No attachment URI supplied");
@@ -107,6 +108,7 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {}
                 if (name==null) name=uri.getLastPathSegment();
                 if (name==null) name="unknown";
+                autoAttempt = AutoOpenProbe.noteView(this,action,name);
                 String ext = name.contains(".") ? name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT) : "(unknown)";
                 info.append("Original display name: ").append(name).append("\nExtension: ").append(ext)
                     .append("\nProvider MIME: ").append(getContentResolver().getType(uri))
@@ -138,6 +140,7 @@ public class MainActivity extends Activity {
                 ArchiveProbe.deleteTree(staging);
             }
             final String result = info.toString(); final boolean pass = ok;
+            AutoOpenProbe.noteResult(this,autoAttempt,pass,result);
             getPreferences(MODE_PRIVATE).edit().putString("last_report",result).apply();
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || id != generation) return;

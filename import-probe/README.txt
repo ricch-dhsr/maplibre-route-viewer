@@ -1,43 +1,43 @@
-OIL ROUTE IMPORT TEST v0.2 -- isolated Android diagnostic
-Existing v0.1 manual import, ACTION_VIEW, ACTION_SEND, ZIP checks and duplicate
-detection are unchanged. The production Oil Route app is NOT modified.
+OIL ROUTE IMPORT TEST v0.3 — isolated Android automatic-open experiment
+Production Oil Route and its route/database storage are NOT modified.
+Existing manual VIEW, SEND, file picker, ZIP checks and duplicate detection
+are unchanged.
 
-INSTALL
-Install the v0.2 APK. This CI debug build may use a different signing key
-than v0.1. If Android refuses the upgrade, uninstall ONLY Oil Route Import
-Test (not Oil Route or Location Manager), then install v0.2. This clears
-only test app data and may reset previous default file associations.
+INSTALL: Install v0.3. The CI debug signing key may differ from v0.2.
+If update fails, uninstall ONLY Oil Route Import Test, reinstall v0.3,
+and re-grant notification access. Do not uninstall the production apps.
+If Android asks which app to open .oilroute, select the diagnostic.
+Generic MIME default associations may affect unrelated attachments.
 
-NOTIFICATION TEST
-1. Open Oil Route Import Test > Download notification test.
-2. Tap Notification access settings. Allow Oil Route Download Test.
-   If Android blocks sideloaded restricted settings, use App info for
-   this test app and Allow restricted settings if available, then retry.
-   Notification access permits reading notifications device-wide; capture
-   is optional and restricted in code to recognized download providers
-   and Gmail. No notification text is retained from unrelated apps.
-3. Return to test; turn Capture download notifications ON. Check Access
-   GRANTED and Listener CONNECTED. Clear log for a clean test.
-4. Go to Gmail, open a fresh .oilroute email and tap its download arrow.
-   Wait for notification. Do not tap that notification yet.
-5. Return to the diagnostic; Copy notification report and send it back.
-   Repeat on Pixel and Samsung. If a notification wasn't matched, report
-   the visible notification title and app name separately.
-6. Then tap the download notification normally, choose the test app if
-   prompted, and verify the previous import behavior still works.
-7. Switch capture OFF; revoke Notification access when done if desired.
-   Clear log to delete retained diagnostic metadata.
+TEST
+1. Open Download notification test; grant Notification access, enable
+   Capture download notifications. Check GRANTED / CONNECTED.
+2. Clear log and set Auto open completed Gmail downloads (test) ON.
+   The switch is initially OFF, expires after 10 minutes, and resets if
+   the app process dies or capture/connection stops.
+3. Open Gmail, use a new .oilroute filename and tap its download arrow.
+   Wait up to 30 seconds. Do NOT tap the resulting notification yet.
+4. If Android presents an app chooser, select Oil Route Import Test,
+   noting that manual selection was needed. If importer opens without
+   selection, note that. Wait for import PASS/FAIL.
+5. Return to Download notification test and copy the notification report.
+   It should include AUTO OPEN REQUEST, SEND RETURNED, MATCHED VIEW,
+   and IMPORT PASS/FAIL if the handoff succeeded. A send returning
+   normally does NOT prove Android launched the activity.
+6. If no import opens, wait 30 seconds for NO VIEW HANDOFF and copy the
+   log. Then tap the notification manually as the known fallback.
+7. Switch auto open OFF and capture OFF when finished; revoke notification
+   access and clear log if no longer testing.
 
-This build does NOT send any PendingIntent, automatically launch an app,
-read download files from the background, or install a route/database.
-The report lists only matching notification text fields, download-provider
-metadata (including unmatched events), and exposed pending-intent metadata.
-Logs are bounded and local; the app has no network permission. The monitor
-is event-driven and Android binds the listener; no polling of Downloads.
-There is a UI-only refresh while viewing the diagnostic.
-
-Manual regression: direct Gmail attachment tap, completed download
-notification tap, and Choose test file are retained. App still registers
-for broad application/* MIME types for diagnostic purposes. Use Just once
-if you don't want unrelated generic attachments associated with the test.
-Synthetic sample packages are included. Actual route data is not included.
+Eligible only on API 31+ with immutable Gmail-created activity
+PendingIntent, exact Gmail completed-download channel
+^nc_~_z_attachment_completed_downloads, .oilroute or .oildb title,
+and non-ongoing, non-summary, completed progress. Other notifications
+are never executed. No action intents or modified/fill-in intents.
+Android may still block the legitimate PendingIntent launch. No retries.
+Same notification key/title is not reattempted within the test window.
+One in-flight attempt at a time; attempts cannot install production data.
+Only public PendingIntent metadata and the authorized private test
+import report are logged locally. Correlation by filename and timing
+does not independently prove the origin; don't tap manually during test.
+No internet, broad storage permissions or download directory monitoring.

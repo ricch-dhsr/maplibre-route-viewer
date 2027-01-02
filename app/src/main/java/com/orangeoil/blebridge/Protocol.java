@@ -11,7 +11,18 @@ final class Protocol {
     static final UUID WRITE = UUID.fromString("41da09b2-90ce-4f28-826d-512fcc1678d0");
     static final UUID ACK = UUID.fromString("41da09b3-90ce-4f28-826d-512fcc1678d0");
     static final int DATA=14,MAX_DEST=512,MAX_FRAMES=41;
-    static final long TTL=300000L;
+    static final int DEFAULT_TIMEOUT_MINUTES=5, MIN_TIMEOUT_MINUTES=1, MAX_TIMEOUT_MINUTES=120;
+    static final long MAX_TTL=MAX_TIMEOUT_MINUTES*60000L;
+    static final long FUTURE_CLOCK_TOLERANCE=30000L, PAST_CLOCK_TOLERANCE=10000L;
+    // Receipt timestamps can precede creation timestamps within clock tolerance.
+    static final long HISTORY_RETENTION=MAX_TTL+FUTURE_CLOCK_TOLERANCE+PAST_CLOCK_TOLERANCE+20000L;
+    static boolean validTimeout(int minutes){return minutes>=MIN_TIMEOUT_MINUTES&&minutes<=MAX_TIMEOUT_MINUTES;}
+    static long timeoutMillis(int minutes){
+        if(!validTimeout(minutes))throw new IllegalArgumentException("Timeout must be 1–120 minutes");
+        return minutes*60000L;
+    }
+    static boolean expired(long elapsedNow,long deadline){return elapsedNow>=deadline;}
+    static boolean historyExpired(long received,long wallNow){return received<wallNow-HISTORY_RETENTION;}
     static final SecureRandom RANDOM=new SecureRandom();
     static String newKey(){byte[] b=new byte[16];RANDOM.nextBytes(b);return hex(b);}
     static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.US,"%02x",x&255));return s.toString();}
@@ -45,28 +56,46 @@ final class Protocol {
     static final class Decoded {
         final UUID id;
         final long time;
+        final int timeoutMinutes;
         final String destination;
-        Decoded(UUID i,long t,String d){id=i;time=t;destination=d;}
+        Decoded(UUID i,long t,int m,String d){id=i;time=t;timeoutMinutes=m;destination=d;}
     }
     static Request encrypt(byte[] key,String dest,long timestamp) throws Exception {
+        return encrypt(key,dest,timestamp,DEFAULT_TIMEOUT_MINUTES);
+    }
+    static Request encrypt(byte[] key,String dest,long timestamp,int minutes) throws Exception {
+        timeoutMillis(minutes);
         byte[] text=destination(dest).getBytes(StandardCharsets.UTF_8);
         UUID id=UUID.randomUUID();int wire=RANDOM.nextInt();
         byte[] nonce=new byte[12];RANDOM.nextBytes(nonce);
-        byte[] plain=ByteBuffer.allocate(24+text.length).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).putLong(timestamp).put(text).array();
+        // The original five-minute format is unchanged. Other timeouts add an
+        // authenticated NUL marker (forbidden in valid legacy destinations) and a minute byte.
+        boolean extended=minutes!=DEFAULT_TIMEOUT_MINUTES;
+        ByteBuffer payload=ByteBuffer.allocate(24+text.length+(extended?2:0));
+        payload.putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).putLong(timestamp);
+        if(extended)payload.put((byte)0).put((byte)minutes);
+        byte[] plain=payload.put(text).array();
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,nonce));
         c.updateAAD(ByteBuffer.allocate(5).put((byte)2).putInt(wire).array());
         byte[] enc=c.doFinal(plain);
         return new Request(wire,ByteBuffer.allocate(nonce.length+enc.length).put(nonce).put(enc).array());
     }
     static Decoded decrypt(byte[] key,int wire,byte[] bytes,long now) throws Exception {
-        if(bytes.length<53||bytes.length>MAX_DEST+52)throw new IllegalArgumentException("Invalid payload length");
+        if(bytes.length<53||bytes.length>MAX_DEST+54)throw new IllegalArgumentException("Invalid payload length");
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,bytes,0,12));
         c.updateAAD(ByteBuffer.allocate(5).put((byte)2).putInt(wire).array());
         ByteBuffer b=ByteBuffer.wrap(c.doFinal(bytes,12,bytes.length-12));
         UUID id=new UUID(b.getLong(),b.getLong());long timestamp=b.getLong();
-        if(timestamp>now+30000L||timestamp<now-TTL-10000L)throw new IllegalArgumentException("Expired request / device clocks differ");
+        int minutes=DEFAULT_TIMEOUT_MINUTES;
+        if(b.hasRemaining()&&b.get(b.position())==0){
+            if(b.remaining()<3)throw new IllegalArgumentException("Invalid timeout extension");
+            b.get();minutes=b.get()&255;
+        }
+        long ttl=timeoutMillis(minutes);
+        if(timestamp>now+FUTURE_CLOCK_TOLERANCE||timestamp<now-ttl-PAST_CLOCK_TOLERANCE)throw new IllegalArgumentException("Expired request / device clocks differ");
+        if(b.remaining()>MAX_DEST)throw new IllegalArgumentException("Destination too long");
         byte[] txt=new byte[b.remaining()];b.get(txt);String d=destination(new String(txt,StandardCharsets.UTF_8));
-        return new Decoded(id,timestamp,d);
+        return new Decoded(id,timestamp,minutes,d);
     }
     static int count(byte[] b){return (b.length+DATA-1)/DATA;}
     static byte[] frame(Request r,int n){

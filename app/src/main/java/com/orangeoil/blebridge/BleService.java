@@ -46,7 +46,7 @@ public class BleService extends Service {
     private UUID serviceUuid;
     private boolean active,coded,receiver,scanning,pending;
     private long queuedAt, detectedAt,connectedAt,writeAt,lastAttemptAt,deadline;
-    private int messageId,frameIndex,attempts,rssi,successes,failedAttempts;
+    private int messageId,frameIndex,attempts,rssi,successes,failedAttempts,pendingTimeoutMinutes;
     private String linkPhy="unknown";
         private final Map<String,Assembly> assemblies=new HashMap<>();
     
@@ -369,7 +369,7 @@ public class BleService extends Service {
         long nowWall=System.currentTimeMillis();
         android.content.SharedPreferences.Editor clean=prefs.edit();
         for(Map.Entry<String,?> e:prefs.getAll().entrySet()){
-            String v=String.valueOf(e.getValue());try{if(Long.parseLong(v.substring(2))<nowWall-600000L)clean.remove(e.getKey());}catch(Exception ignored){}
+            String v=String.valueOf(e.getValue());try{if(Protocol.historyExpired(Long.parseLong(v.substring(2)),nowWall))clean.remove(e.getKey());}catch(Exception ignored){}
         }
         if(!clean.commit()){record("Handoff history cleanup failed");return false;}
         ComponentName component=new ComponentName("com.routeviewer.maplibre","com.routeviewer.maplibre.ExternalNavigationReceiver");
@@ -410,18 +410,32 @@ public class BleService extends Service {
     private void cancelPending(String reason){
         pending=false;h.removeCallbacks(expire);closeGatt();stopScan();request=null;say(reason);
     }
+    static int configuredTimeout(android.content.SharedPreferences prefs){
+        int minutes=prefs.getInt("timeout_minutes",Protocol.DEFAULT_TIMEOUT_MINUTES);
+        return Protocol.validTimeout(minutes)?minutes:Protocol.DEFAULT_TIMEOUT_MINUTES;
+    }
     private void queue(String destination)throws Exception{
         if(!active||receiver)return;
-        Protocol.Request next=Protocol.encrypt(pairingKey,destination,System.currentTimeMillis());
+        int minutes=configuredTimeout(prefs());
+        long start=now();
+        Protocol.Request next=Protocol.encrypt(pairingKey,destination,System.currentTimeMillis(),minutes);
         if(pending){record("Pending request superseded by newer destination");closeGatt();h.removeCallbacks(expire);}
-        request=next;pending=true;messageId=next.wireId;queuedAt=now();deadline=queuedAt+Protocol.TTL;
+        request=next;pending=true;messageId=next.wireId;queuedAt=start;
+        pendingTimeoutMinutes=minutes;deadline=queuedAt+Protocol.timeoutMillis(minutes);
         attempts=0;lastAttemptAt=0;detectedAt=connectedAt=writeAt=0;
-        say("Destination queued — waiting for tablet");
+        say("Destination queued — waiting for tablet · timeout "+minutes+" min");
         if(!scanning)startScan();
-        h.removeCallbacks(expire);h.postDelayed(expire,Protocol.TTL);
+        h.removeCallbacks(expire);if(pending)h.postDelayed(expire,Math.max(0,deadline-now()));
     }
-    private final Runnable expire=()->{
-        if(active&&pending){failedAttempts++;cancelPending("Expired — no ACK in 5 minutes. Verify navigation or use Wi-Fi backup.");}
+    private boolean checkPending(){
+        if(!active||!pending)return false;
+        if(Protocol.expired(now(),deadline)){
+            failedAttempts++;cancelPending("Expired — no ACK in "+pendingTimeoutMinutes+" min. Verify navigation or use Wi-Fi backup.");return false;
+        }
+        return true;
+    }
+    private final Runnable expire=new Runnable(){
+        @Override public void run(){if(checkPending())h.postDelayed(this,Math.max(1,deadline-now()));}
     };
     private void startScan(){
         scanner=adapter.getBluetoothLeScanner();
@@ -440,7 +454,7 @@ public class BleService extends Service {
         @Override public void onScanFailed(int error){h.post(()->{if(active&&pending)cancelPending("Scan failed: Android code "+error);});}
     };
     private void found(ScanResult result){
-        if(!active||!pending||gatt!=null||now()>deadline||now()-lastAttemptAt<1500)return;
+        if(!checkPending()||gatt!=null||now()-lastAttemptAt<1500)return;
         if(coded&&result.getPrimaryPhy()!=BluetoothDevice.PHY_LE_CODED)return;
         if(!result.isConnectable())return;
         detectedAt=now();rssi=result.getRssi();attempts++;lastAttemptAt=now();linkPhy="unknown";connectedAt=writeAt=0;
@@ -453,12 +467,13 @@ public class BleService extends Service {
             h.removeCallbacks(watchdog);h.postDelayed(watchdog,10000);
         }catch(Exception e){retry("connect exception "+e);}
     }
-    private final Runnable watchdog=()->{if(active&&gatt!=null&&pending)retry("Connection or GATT operation timed out");};
+    private final Runnable watchdog=()->{if(checkPending()&&gatt!=null)retry("Connection or GATT operation timed out");};
     private void retry(String reason){
+        if(!checkPending())return;
         failedAttempts++;closeGatt();lastAttemptAt=now();
         if(active&&pending)say(reason+" — retrying; attempt "+attempts);
     }
-    private boolean current(BluetoothGatt g){return active&&pending&&gatt==g;}
+    private boolean current(BluetoothGatt g){return checkPending()&&gatt==g;}
     private final BluetoothGattCallback clientCallback=new BluetoothGattCallback(){
         @Override public void onConnectionStateChange(BluetoothGatt g,int result,int state){h.post(()->{
             if(!current(g))return;
@@ -494,6 +509,7 @@ public class BleService extends Service {
         @Override public void onPhyUpdate(BluetoothGatt g,int tx,int rx,int result){h.post(()->{if(current(g)){linkPhy=result==0?phy(tx)+"/"+phy(rx):"unconfirmed";record("Link PHY update tx="+phy(tx)+" rx="+phy(rx)+" status="+result);}});}
     };
     private void sendFrame(BluetoothGatt g){
+        if(!current(g))return;
         try{
             byte[] p=Protocol.frame(request,frameIndex);boolean ok;
             if(Build.VERSION.SDK_INT>=33)ok=g.writeCharacteristic(writeChar,p,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)==BluetoothStatusCodes.SUCCESS;

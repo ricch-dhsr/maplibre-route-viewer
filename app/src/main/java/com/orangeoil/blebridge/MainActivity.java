@@ -13,7 +13,8 @@ import java.util.ArrayList;
 
 public class MainActivity extends Activity {
     private TextView capability,status,log;
-    private EditText key,destination;
+    private EditText key,destination,timeout;
+    private TextView savedTimeout;
     private Switch coded;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable refresh=new Runnable(){public void run(){update();handler.postDelayed(this,500);}};
@@ -36,7 +37,7 @@ public class MainActivity extends Activity {
         super.onCreate(saved);localToken();
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(20),dp(20),dp(20));scroll.addView(root);setContentView(scroll);
-        root.addView(text("BLE Route Bridge",28,INK,true));root.addView(text("v0.2.1  •  Receiver startup and recovery",14,MUTED,false));
+        root.addView(text("BLE Route Bridge",28,INK,true));root.addView(text("v0.2.2  •  Adjustable sender timeout",14,MUTED,false));
         gap(root,12);capability=text("Checking Bluetooth…",15,INK,false);root.addView(capability);
         button(root,"Grant Bluetooth / notification permissions",()->permissions());gap(root,8);
         root.addView(text("Pairing key",18,INK,true));
@@ -49,11 +50,17 @@ public class MainActivity extends Activity {
         });
         button(root,"Copy pairing key",()->{try{String k=key.getText().toString().trim();Protocol.decodeKey(k);copy("Pairing key",k);}catch(Exception e){toast("Generate or paste a valid pairing key");}});
         coded=new Switch(this);coded.setText("Long range (Coded PHY)");coded.setTextColor(INK);coded.setTextSize(16);coded.setChecked(prefs().getBoolean("coded",true));root.addView(coded);
-        gap(root,10);root.addView(text("Tablet · Receiver",19,INK,true));
+        gap(root,10);root.addView(text("Truck tablet · Receiver",19,INK,true));
         button(root,"Start tablet receiver",()->start("receive"));
-        root.addView(text("Pixel · Sender",19,INK,true));
-        button(root,"Arm Pixel sender",()->start("send"));
+        root.addView(text("Phone · Sender",19,INK,true));
+        button(root,"Arm phone sender",()->start("send"));
         button(root,"Copy Tasker authorization token",()->copy("Tasker token",localToken()));
+        gap(root,8);root.addView(text("Sender timeout (minutes)",16,INK,true));
+        timeout=new EditText(this);timeout.setSingleLine(true);timeout.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        timeout.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(3)});
+        timeout.setText(String.valueOf(BleService.configuredTimeout(prefs())));timeout.setHint("1–120");root.addView(timeout);
+        savedTimeout=text(timeoutLabel(),14,MUTED,false);root.addView(savedTimeout);
+        button(root,"Save timeout",()->saveTimeout());
         root.addView(text("Manual destination test",16,INK,true));
         destination=new EditText(this);destination.setHint("Street address¥latitude,longitude");destination.setInputType(android.text.InputType.TYPE_CLASS_TEXT);destination.setSingleLine(true);root.addView(destination);
         button(root,"Send manual destination",()->{
@@ -72,6 +79,15 @@ public class MainActivity extends Activity {
         button(root,"Share log",()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,BleService.readLog(this)),"Share BLE bridge log")));
         button(root,"Clear log (stop bridge first)",()->{if(BleService.running){toast("Stop bridge first");return;}BleService.clearLog(this);update();});
         root.addView(text("ACK means the authenticated destination was handed off to Oil Route, not that navigation has been observed. Verify the destination on the tablet. Cancel pending BLE before using the Wi-Fi backup. No real destination is written in this log.",13,MUTED,false));
+    }
+    private String timeoutLabel(){return "Saved: "+BleService.configuredTimeout(prefs())+" min · applies to the next destination";}
+    private void saveTimeout(){
+        int minutes;
+        try{minutes=Integer.parseInt(timeout.getText().toString().trim());}
+        catch(NumberFormatException e){timeout.setError("Enter a whole number from 1 to 120");return;}
+        if(!Protocol.validTimeout(minutes)){timeout.setError("Enter a whole number from 1 to 120");return;}
+        if(!prefs().edit().putInt("timeout_minutes",minutes).commit()){toast("Could not save timeout");return;}
+        timeout.setError(null);timeout.setText(String.valueOf(minutes));savedTimeout.setText(timeoutLabel());toast("Timeout saved for next destination");
     }
     private boolean isSender(){return BleService.running&&"send".equals(BleService.currentMode);}
     private void command(String action,String value){

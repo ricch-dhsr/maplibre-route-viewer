@@ -1,7 +1,7 @@
 name: BLE Route Bridge APK (persistent signing)
 on:
   push:
-    branches: [ble-route-bridge-v021]
+    branches: [ble-route-bridge-v022]
   workflow_dispatch:
 jobs:
   build:
@@ -20,9 +20,10 @@ jobs:
           gradle-version: '8.9'
       - run: |
           mkdir -p /tmp/ble-test
-          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blebridge/Protocol.java app/src/main/java/com/orangeoil/blebridge/ReceiverPolicy.java tests/ProtocolTest.java tests/ReceiverPolicyTest.java
+          javac -d /tmp/ble-test app/src/main/java/com/orangeoil/blebridge/Protocol.java app/src/main/java/com/orangeoil/blebridge/ReceiverPolicy.java tests/*.java
           java -cp /tmp/ble-test com.orangeoil.blebridge.ProtocolTest
           java -cp /tmp/ble-test com.orangeoil.blebridge.ReceiverPolicyTest
+          java -cp /tmp/ble-test com.orangeoil.blebridge.CompatibilityTest
       - name: Restore existing private signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -43,8 +44,8 @@ jobs:
         run: gradle --no-daemon :app:assembleRelease
       - run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk BLE_Route_Bridge_0_2_1.apk
+          cp app/build/outputs/apk/release/app-release.apk BLE_Route_Bridge_0_2_2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: BLE_Route_Bridge_0_2_1
-          path: BLE_Route_Bridge_0_2_1.apk
+          name: BLE_Route_Bridge_0_2_2
+          path: BLE_Route_Bridge_0_2_2.apk

@@ -18,5 +18,14 @@
         <data android:mimeType="application/*"/>
       </intent-filter>
     </activity>
+    <activity android:name=".NotificationTestActivity" android:exported="false"/>
+    <service android:name=".DownloadNotificationListener"
+             android:label="Oil Route Download Test"
+             android:exported="false"
+             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService"/>
+      </intent-filter>
+    </service>
   </application>
 </manifest>

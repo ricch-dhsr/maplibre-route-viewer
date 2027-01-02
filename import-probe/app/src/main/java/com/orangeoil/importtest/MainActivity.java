@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
         int p = dp(16); root.setPadding(p,p,p,p);
         root.setBackgroundColor(Color.rgb(246,248,250));
         TextView title = new TextView(this);
-        title.setText("Oil Route Import Test 0.1"); title.setTextSize(25);
+        title.setText("Oil Route Import Test 0.2"); title.setTextSize(25);
         title.setTextColor(Color.rgb(24,43,62)); root.addView(title);
         status = new TextView(this); status.setTextSize(18); status.setPadding(0,p,0,p); root.addView(status);
         pick = new Button(this); pick.setText("Choose test file");
@@ -44,6 +44,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show();
         });
         root.addView(copy);
+        Button notifications = new Button(this); notifications.setText("Download notification test");
+        notifications.setOnClickListener(v -> startActivity(new Intent(this, NotificationTestActivity.class)));
+        root.addView(notifications);
         ScrollView scroll = new ScrollView(this);
         report = new TextView(this); report.setTextSize(15); report.setTextIsSelectable(true); report.setPadding(0,p,0,p);
         scroll.addView(report); root.addView(scroll, new LinearLayout.LayoutParams(-1,0,1));

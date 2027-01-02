@@ -1,0 +1,46 @@
+name: Oil Route Import Test 0.1
+on:
+  push:
+    branches: [import-attachment-probe-v01]
+    paths:
+      - 'import-probe/**'
+      - '.github/workflows/import-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/import-attachment-probe-v01'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generate synthetic packages and verify ZIP handling
+        run: |
+          cd import-probe
+          python3 tests/fixtures.py
+          mkdir -p test-classes
+          javac -d test-classes app/src/main/java/com/orangeoil/importtest/ArchiveProbe.java tests/ProbeTest.java
+          java -cp test-classes com.orangeoil.importtest.ProbeTest fixtures
+      - name: Build and verify debug APK
+        run: |
+          cd import-probe
+          gradle --no-daemon assembleDebug
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p deliver
+          cp app/build/outputs/apk/debug/app-debug.apk deliver/Oil_Route_Import_Test_v0_1.apk
+          cp fixtures/Sample_Route.oilroute fixtures/Sample_Database.oildb fixtures/Sample_Route.zip README.txt deliver/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oil_Route_Import_Test_v0_1
+          path: import-probe/deliver/
+          if-no-files-found: error
